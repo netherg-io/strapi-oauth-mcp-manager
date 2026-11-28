@@ -38,10 +38,12 @@ test('self-registered redirect URIs reject unsafe values', () => {
   assert.equal(isAllowedRegisteredRedirectUri('http://example.com/callback'), false);
   assert.equal(isAllowedRegisteredRedirectUri('https://*.example.com/callback'), false);
   assert.equal(isAllowedRegisteredRedirectUri('https://example.com/callback#fragment'), false);
+  assert.equal(isAllowedRegisteredRedirectUri('https://example.com/callback#'), false);
   assert.equal(isAllowedRegisteredRedirectUri('javascript:alert(1)'), false);
   assert.equal(isAllowedRegisteredRedirectUri('data:text/html,hi'), false);
   assert.equal(isAllowedRegisteredRedirectUri('cursor://anysphere.cursor-retrieval/oauth/callback'), false);
   assert.equal(isAllowedRegisteredRedirectUri('evil://claude.ai/cb'), false);
+  assert.equal(isAllowedRegisteredRedirectUri('com.example+app:/oauth/callback'), false);
   assert.equal(isAllowedRegisteredRedirectUri('not a url'), false);
   assert.equal(isAllowedRegisteredRedirectUri(42), false);
 });
