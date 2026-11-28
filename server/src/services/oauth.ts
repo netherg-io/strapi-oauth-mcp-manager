@@ -69,6 +69,10 @@ export type AccessTokenResult =
 
 const MINTED_TOKEN_PREFIX = 'MCP OAuth · ';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** The only lifespans Strapi accepts for admin tokens (plus null for never). */
+const ADMIN_TOKEN_LIFESPAN_PRESETS_MS = [7 * DAY_MS, 30 * DAY_MS, 90 * DAY_MS];
+
 /** What a customer's app is told when LINE sign-in fails for a reason only an admin can fix. */
 const LINE_SIGN_IN_UNAVAILABLE = "LINE sign-in isn't available right now. Try again later.";
 
@@ -122,8 +126,12 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
     const suffix = generateToken('', 4);
     const name = `${MINTED_TOKEN_PREFIX}${client.name.slice(0, 40)} · ${user.email} · ${suffix}`;
 
-    // A minted token must die with the grant at the latest: Strapi takes milliseconds.
-    const lifespan = config().refreshTokenTtl * 1000;
+    // A minted token must die with the grant at the latest: Strapi takes milliseconds,
+    // but only accepts the 7/30/90-day presets. Use the smallest preset covering the
+    // grant's absolute lifetime (capped at 90 days); the exact cap is enforced on
+    // refresh and resolve, so a covering preset never ends the session early.
+    const grantTtlMs = Math.min(((config() as any).maxSessionTtl ?? config().refreshTokenTtl) * 1000, 90 * DAY_MS);
+    const lifespan = ADMIN_TOKEN_LIFESPAN_PRESETS_MS.find((preset) => preset >= grantTtlMs) ?? 90 * DAY_MS;
 
     return adminTokens().create(
       {
