@@ -79,7 +79,9 @@ export const matchRedirectUri = (redirectUri: string, allowedPatterns: string[])
 
 /**
  * Redirect URIs a client may register dynamically: https, http on loopback only,
- * or a private-use scheme for native apps. No wildcards, no fragments.
+ * or an RFC 8252 §7.3 private-use scheme for native apps. Those must be based on
+ * reverse domain naming, so the scheme contains a dot. Anything else (including
+ * lookalike schemes such as evil://claude.ai/cb) is rejected. No wildcards, no fragments.
  */
 export const isAllowedRegisteredRedirectUri = (value: unknown): value is string => {
   if (typeof value !== 'string' || value.includes('*')) {
@@ -100,7 +102,7 @@ export const isAllowedRegisteredRedirectUri = (value: unknown): value is string 
   if (url.protocol === 'http:') {
     return LOOPBACK_HOSTS.has(url.hostname);
   }
-  return !['javascript:', 'data:', 'file:', 'vbscript:'].includes(url.protocol);
+  return /^[a-zA-Z][a-zA-Z0-9+.-]*\.[a-zA-Z0-9+.-]+:$/.test(url.protocol);
 };
 
 export const normalizeRedirectUris = (value: unknown): string[] => {

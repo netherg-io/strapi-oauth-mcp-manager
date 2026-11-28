@@ -27,11 +27,11 @@ test('matchRedirectUri escapes regex characters in patterns', () => {
   assert.equal(matchRedirectUri('https://aexample.com/cb', ['https://a.example.com/cb']), false);
 });
 
-test('self-registered redirect URIs: https, loopback http, native schemes', () => {
+test('self-registered redirect URIs: https, loopback http, reverse-DNS native schemes', () => {
   assert.equal(isAllowedRegisteredRedirectUri('https://claude.ai/api/mcp/auth_callback'), true);
   assert.equal(isAllowedRegisteredRedirectUri('http://localhost:3020/oauth/callback'), true);
   assert.equal(isAllowedRegisteredRedirectUri('http://127.0.0.1:33418/callback'), true);
-  assert.equal(isAllowedRegisteredRedirectUri('cursor://anysphere.cursor-retrieval/oauth/callback'), true);
+  assert.equal(isAllowedRegisteredRedirectUri('com.anysphere.cursor:/oauth/callback'), true);
 });
 
 test('self-registered redirect URIs reject unsafe values', () => {
@@ -40,6 +40,8 @@ test('self-registered redirect URIs reject unsafe values', () => {
   assert.equal(isAllowedRegisteredRedirectUri('https://example.com/callback#fragment'), false);
   assert.equal(isAllowedRegisteredRedirectUri('javascript:alert(1)'), false);
   assert.equal(isAllowedRegisteredRedirectUri('data:text/html,hi'), false);
+  assert.equal(isAllowedRegisteredRedirectUri('cursor://anysphere.cursor-retrieval/oauth/callback'), false);
+  assert.equal(isAllowedRegisteredRedirectUri('evil://claude.ai/cb'), false);
   assert.equal(isAllowedRegisteredRedirectUri('not a url'), false);
   assert.equal(isAllowedRegisteredRedirectUri(42), false);
 });
