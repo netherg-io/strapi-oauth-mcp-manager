@@ -316,12 +316,17 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
       }
 
       const codeRow = await strapi.db.query(UID.code).findOne({ where: { codeHash: hashToken(params.code) } });
-      // Codes are single-use: delete before doing anything else so a replay can't race us.
-      if (codeRow) {
-        await strapi.db.query(UID.code).delete({ where: { id: codeRow.id } });
+      if (!codeRow) {
+        throw new OAuthError('invalid_grant', 'Invalid authorization code');
+      }
+      // Consume atomically: two parallel requests find the same row, but only one
+      // deletes it. The loser gets count 0 and the same invalid_grant.
+      const { count } = await strapi.db.query(UID.code).deleteMany({ where: { id: codeRow.id } });
+      if (count !== 1) {
+        throw new OAuthError('invalid_grant', 'Invalid authorization code');
       }
 
-      if (!codeRow || codeRow.clientId !== client.clientId) {
+      if (codeRow.clientId !== client.clientId) {
         throw new OAuthError('invalid_grant', 'Invalid authorization code');
       }
       if (isExpired(codeRow.expiresAt)) {
