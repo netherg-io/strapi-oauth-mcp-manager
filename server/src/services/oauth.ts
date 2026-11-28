@@ -122,12 +122,15 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
     const suffix = generateToken('', 4);
     const name = `${MINTED_TOKEN_PREFIX}${client.name.slice(0, 40)} · ${user.email} · ${suffix}`;
 
+    // A minted token must die with the grant at the latest: Strapi takes milliseconds.
+    const lifespan = config().refreshTokenTtl * 1000;
+
     return adminTokens().create(
       {
         kind: 'admin',
         name,
         description: `Issued by ${PLUGIN_ID} when ${user.email} authorized "${client.name}" (${client.clientId}). Revoking it disconnects that client.`,
-        lifespan: null,
+        lifespan,
         adminPermissions,
         adminUserOwner: user.id,
       },
@@ -547,8 +550,9 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
         return { valid: false, reason: 'grant_revoked' };
       }
       // Core already rejects tokens whose owner is inactive. The approving user is the owner,
-      // but check explicitly so a deactivated user is cut off even if that ever changes.
+      // but revoke explicitly so reactivating the user cannot resurrect the old session.
       if (!(await isActiveUser(grant.adminUserId))) {
+        await this.revokeGrant(grant.id);
         return { valid: false, reason: 'user_inactive' };
       }
 
