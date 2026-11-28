@@ -151,7 +151,16 @@ export const renderChooseAccessPage = (props: ChooseAccessPageProps) => {
       : []),
   ];
 
-  if (props.fixedToken && props.tokens[0]) {
+  if (props.allowUserPermissions) {
+    options.splice(
+      0,
+      options.length,
+      `<input type="hidden" name="access" value="user">
+      <div class="option">
+        <span><strong>All of my permissions</strong><small>Everything your admin account can do</small></span>
+      </div>`
+    );
+  } else if (props.fixedToken && props.tokens[0]) {
     const token = props.tokens[0];
     options.splice(
       0,
@@ -174,13 +183,19 @@ export const renderChooseAccessPage = (props: ChooseAccessPageProps) => {
          </div>`
       : `<fieldset>
            <legend>${
-             props.fixedToken
+             props.allowUserPermissions
+               ? `${escapeHtml(props.clientName)} gets your role's permissions`
+               : props.fixedToken
                ? `${escapeHtml(props.clientName)} is set up to use this admin token`
                : `Choose what ${escapeHtml(props.clientName)} can access`
            }</legend>
            ${options.join('')}
          </fieldset>
-         <p class="warning">The client gets exactly the permissions of ${props.fixedToken ? 'this token' : 'the token you choose'}. Revoke access any time on the MCP OAuth page, or by deleting or regenerating the token.</p>
+         <p class="warning">${
+           props.allowUserPermissions
+             ? 'The client can do everything your admin role allows. Revoke access any time on the MCP OAuth page.'
+             : `The client gets exactly the permissions of ${props.fixedToken ? 'this token' : 'the token you choose'}. Revoke access any time on the MCP OAuth page, or by deleting or regenerating the token.`
+         }</p>
          ${dynamicWarning(props)}
          <div class="actions">
            <button type="submit" name="decision" value="deny" formnovalidate>Deny</button>

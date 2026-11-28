@@ -119,7 +119,7 @@ Super Admins can create admin tokens by default. For other roles, go to **Settin
 
 ### Use full user permissions instead
 
-To let users connect without creating a token, set `allowUserPermissions: true` (see [Configuration](#configuration)). The consent page then also offers **All of my permissions**, which creates a token carrying everything the user's role allows. It's off by default.
+To let users connect without creating a token, set `allowUserPermissions: true` (see [Configuration](#configuration)). The consent page then shows only **All of my permissions**, which creates a token carrying everything the user's role allows; the admin-token picker is hidden. Clients mapped to an admin token still use that token. It's off by default.
 
 ---
 
@@ -328,7 +328,7 @@ export default () => ({
       authorizationCodeTtl: 600, // seconds
       refreshTokenReuseWindow: 10, // seconds a reused refresh token counts as a retry before the session is revoked
       dynamicClientRegistration: true, // false = only clients added in the admin panel
-      allowUserPermissions: false, // true = also offer "All of my permissions" on the consent page
+      allowUserPermissions: false, // true = the consent page offers only "All of my permissions" (no token picker)
       cleanupIntervalMs: 3600000, // how often expired data is removed; 0 turns it off
       identityProviders: {}, // customer sign-in, off by default; e.g. { line: { channelId: '1657000000' } }
       endUserAccessTokenTtl: 3600, // seconds a customer session lasts (there is no refresh token)
