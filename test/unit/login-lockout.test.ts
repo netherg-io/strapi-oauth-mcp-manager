@@ -29,6 +29,26 @@ test('a full tracker fails closed instead of evicting locked entries', () => {
   }
 });
 
+test('an untracked key is refused while the tracker is full', () => {
+  const tracker = createLoginTracker(15 * 60 * 1000, 5, 2);
+  tracker.record('a');
+  tracker.record('b');
+  assert.equal(tracker.isLocked('a-fresh-key'), true);
+  assert.equal(tracker.record('another-fresh-key'), 'full');
+});
+
+test('both trackers are evaluated: an IP result never skips the email check', () => {
+  const ip = createLoginTracker(15 * 60 * 1000, 5, 1);
+  const email = createLoginTracker(15 * 60 * 1000, 5, 1);
+  ip.record('only-ip');
+  // Controller pattern: record both unconditionally, refuse when either is full.
+  const ipFull = ip.record('new-ip') === 'full';
+  const emailFull = email.record('new-email') === 'full';
+  assert.equal(ipFull, true);
+  assert.equal(emailFull, false);
+  assert.equal(email.isLocked('new-email'), false);
+});
+
 test('expired entries are pruned to make room', () => {
   const tracker = createLoginTracker(-1, 5, 1);
   assert.equal(tracker.record('old'), 'ok');
@@ -59,15 +79,82 @@ const postAuthorize = async (headers: Record<string, string>) => {
 };
 
 test('cross-site POSTs to /authorize are rejected with 403', async () => {
-  for (const headers of [{ 'sec-fetch-site': 'cross-site' }, { origin: 'https://evil.example.com' }]) {
+  for (const headers of [{ 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'none' }, { origin: 'https://evil.example.com' }]) {
     const ctx = await postAuthorize(headers);
     assert.equal(ctx.status, 403, JSON.stringify(headers));
     assert.match(String(ctx.body), /Cross-site/);
   }
 });
 
+test('same-origin fetch metadata still reaches validation', async () => {
+  const ctx = await postAuthorize({ 'sec-fetch-site': 'same-origin', origin: 'http://localhost:1337' });
+  assert.equal(ctx.status, 400);
+  assert.match(String(ctx.body), /Unknown or inactive client/);
+});
+
 test('same-origin POSTs still reach validation', async () => {
   const ctx = await postAuthorize({ origin: 'http://localhost:1337' });
   assert.equal(ctx.status, 400);
   assert.match(String(ctx.body), /Unknown or inactive client/);
+});
+
+test('a full tracker refuses before checkCredentials: no password oracle', async () => {
+  let checks = 0;
+  const strapi = {
+    config: {
+      get: (key: string) => (key === 'admin.auth.secret' ? 'test-secret' : undefined),
+    },
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+    service: () => ({ checkCredentials: async () => (checks++, [null, null, {}]) }),
+    plugin: () => ({
+      service: () => ({
+        getMappedToken: async () => null,
+        findClient: async () => ({
+          id: 1,
+          name: 'Client',
+          clientId: 'mcp_client_oracle',
+          redirectUris: ['https://app.example.com/cb'],
+          tokenEndpointAuthMethod: 'none',
+          registrationType: 'manual',
+          endUserProvider: 'none',
+          active: true,
+        }),
+      }),
+    }),
+  } as any;
+  const attempt = async (ip: string, email: string) => {
+    const ctx: any = {
+      request: {
+        body: {
+          response_type: 'code',
+          client_id: 'mcp_client_oracle',
+          redirect_uri: 'https://app.example.com/cb',
+          code_challenge: 'challenge',
+          step: 'signin',
+          email,
+          password: 'guess',
+          decision: 'continue',
+        },
+        headers: {},
+        ip,
+        origin: 'http://localhost:1337',
+      },
+      status: 0,
+      body: undefined as any,
+      type: '',
+      set() {},
+      redirect() {},
+    };
+    await oauthController({ strapi }).authorizeSubmit(ctx);
+    return ctx;
+  };
+  // Saturate both module trackers with distinct keys (10k is LOGIN_MAX_TRACKED).
+  for (let index = 0; index < 10_000; index++) {
+    const ctx: any = await attempt(`10.9.${index >> 8}.${index & 255}`, `oracle-fill${index}@example.com`);
+    assert.equal(ctx.status, 401);
+  }
+  const before = checks;
+  const ctx: any = await attempt('10.8.0.1', 'oracle-target@example.com');
+  assert.equal(ctx.status, 429);
+  assert.equal(checks, before);
 });
