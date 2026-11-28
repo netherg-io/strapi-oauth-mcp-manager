@@ -93,9 +93,6 @@ export const isAllowedRegisteredRedirectUri = (value: unknown): value is string 
   } catch {
     return false;
   }
-  if (url.hash) {
-    return false;
-  }
   if (url.protocol === 'https:') {
     return true;
   }
