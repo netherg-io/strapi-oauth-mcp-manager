@@ -87,7 +87,12 @@ const header = (props: BasePageProps) => {
   let redirectHost = props.redirectUri;
   try {
     const url = new URL(props.redirectUri);
-    redirectHost = url.host || `${url.protocol}//`;
+    // Show the scheme for anything but https: evil://claude.ai/cb must not display as claude.ai.
+    if (url.protocol === 'https:') {
+      redirectHost = url.host || props.redirectUri;
+    } else if (url.host) {
+      redirectHost = `${url.protocol}//${url.host}`;
+    }
   } catch {
     // keep the raw value
   }
