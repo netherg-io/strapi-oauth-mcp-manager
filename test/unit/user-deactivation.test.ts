@@ -52,6 +52,8 @@ test('deactivation revokes the grant, so reactivation cannot resurrect it', asyn
 
 test('minted admin tokens expire with the grant', async () => {
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+  const challenge = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
   const world = inMemoryStrapi({
     // Pin both TTLs so the test means the same with or without maxSessionTtl in defaults.
     config: { allowUserPermissions: true, refreshTokenTtl: 30 * 24 * 60 * 60, maxSessionTtl: 30 * 24 * 60 * 60 },
@@ -63,8 +65,8 @@ test('minted admin tokens expire with the grant', async () => {
         adminUserId: 1,
         adminTokenId: null,
         redirectUri: 'https://app.example.com/cb',
-        codeChallenge: null,
-        codeChallengeMethod: null,
+        codeChallenge: challenge,
+        codeChallengeMethod: 'S256',
         scope: null,
         resource: null,
         expiresAt: new Date(Date.now() + 600_000).toISOString(),
@@ -91,12 +93,14 @@ test('minted admin tokens expire with the grant', async () => {
       return (world.strapi as any).service(name);
     },
   } as any;
-  await oauthService({ strapi }).exchangeAuthorizationCode(client, { code: 'code-value', redirectUri: 'https://app.example.com/cb' });
+  await oauthService({ strapi }).exchangeAuthorizationCode(client, { code: 'code-value', redirectUri: 'https://app.example.com/cb', codeVerifier: verifier });
   assert.equal(createdWith.lifespan, 30 * DAY_MS);
 });
 
 test('minted tokens use the smallest Strapi lifespan covering the grant', async () => {
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+  const challenge = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
   const mintWith = async (configOverride: Record<string, unknown>) => {
     const world = inMemoryStrapi({
       config: { allowUserPermissions: true, refreshTokenTtl: 30 * 24 * 60 * 60, maxSessionTtl: 90 * 24 * 60 * 60, ...configOverride },
@@ -108,8 +112,8 @@ test('minted tokens use the smallest Strapi lifespan covering the grant', async 
           adminUserId: 1,
           adminTokenId: null,
           redirectUri: 'https://app.example.com/cb',
-          codeChallenge: null,
-          codeChallengeMethod: null,
+          codeChallenge: challenge,
+          codeChallengeMethod: 'S256',
           scope: null,
           resource: null,
           expiresAt: new Date(Date.now() + 600_000).toISOString(),
@@ -136,7 +140,7 @@ test('minted tokens use the smallest Strapi lifespan covering the grant', async 
         return (world.strapi as any).service(name);
       },
     } as any;
-    await oauthService({ strapi }).exchangeAuthorizationCode(client, { code: 'code-value', redirectUri: 'https://app.example.com/cb' });
+    await oauthService({ strapi }).exchangeAuthorizationCode(client, { code: 'code-value', redirectUri: 'https://app.example.com/cb', codeVerifier: verifier });
     return createdWith.lifespan;
   };
 
