@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import bootstrap from '../../server/src/bootstrap';
 import pluginConfig from '../../server/src/config';
 import oauthService from '../../server/src/services/oauth';
 import { hashToken } from '../../server/src/utils/crypto';
 import { inMemoryStrapi } from './helpers/in-memory-strapi';
-
-// A fixed PKCE pair (S256): every code is issued for a challenge now.
-const codeVerifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 
 const client = {
   id: 1,
@@ -55,8 +51,10 @@ test('deactivation revokes the grant, so reactivation cannot resurrect it', asyn
 });
 
 test('minted admin tokens expire with the grant', async () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
   const world = inMemoryStrapi({
-    config: { allowUserPermissions: true },
+    // Pin both TTLs so the test means the same with or without maxSessionTtl in defaults.
+    config: { allowUserPermissions: true, refreshTokenTtl: 30 * 24 * 60 * 60, maxSessionTtl: 30 * 24 * 60 * 60 },
     codes: [
       {
         id: 1,
@@ -65,8 +63,8 @@ test('minted admin tokens expire with the grant', async () => {
         adminUserId: 1,
         adminTokenId: null,
         redirectUri: 'https://app.example.com/cb',
-        codeChallenge: createHash('sha256').update(codeVerifier).digest('base64url'),
-        codeChallengeMethod: 'S256',
+        codeChallenge: null,
+        codeChallengeMethod: null,
         scope: null,
         resource: null,
         expiresAt: new Date(Date.now() + 600_000).toISOString(),
@@ -93,18 +91,15 @@ test('minted admin tokens expire with the grant', async () => {
       return (world.strapi as any).service(name);
     },
   } as any;
-  await oauthService({ strapi }).exchangeAuthorizationCode(
-    client,
-    { code: 'code-value', redirectUri: 'https://app.example.com/cb', codeVerifier }
-  );
-  assert.equal(createdWith.lifespan, pluginConfig.default.refreshTokenTtl * 1000);
+  await oauthService({ strapi }).exchangeAuthorizationCode(client, { code: 'code-value', redirectUri: 'https://app.example.com/cb' });
+  assert.equal(createdWith.lifespan, 30 * DAY_MS);
 });
 
 test('minted tokens use the smallest Strapi lifespan covering the grant', async () => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   const mintWith = async (configOverride: Record<string, unknown>) => {
     const world = inMemoryStrapi({
-      config: { allowUserPermissions: true, ...configOverride },
+      config: { allowUserPermissions: true, refreshTokenTtl: 30 * 24 * 60 * 60, maxSessionTtl: 90 * 24 * 60 * 60, ...configOverride },
       codes: [
         {
           id: 1,
@@ -146,11 +141,11 @@ test('minted tokens use the smallest Strapi lifespan covering the grant', async 
   };
 
   // 1 hour grant: 1h is not an accepted lifespan, so the 7-day preset covers it.
-  assert.equal(await mintWith({ refreshTokenTtl: 3600 }), 7 * DAY_MS);
+  assert.equal(await mintWith({ refreshTokenTtl: 3600, maxSessionTtl: 3600 }), 7 * DAY_MS);
   // 30-day grant hits the 30-day preset exactly.
-  assert.equal(await mintWith({ refreshTokenTtl: 30 * 24 * 60 * 60 }), 30 * DAY_MS);
+  assert.equal(await mintWith({ refreshTokenTtl: 30 * 24 * 60 * 60, maxSessionTtl: 30 * 24 * 60 * 60 }), 30 * DAY_MS);
   // Anything past 90 days caps at the 90-day preset; the exact cap is enforced on refresh/resolve.
-  assert.equal(await mintWith({ refreshTokenTtl: 120 * 24 * 60 * 60 }), 90 * DAY_MS);
+  assert.equal(await mintWith({ refreshTokenTtl: 120 * 24 * 60 * 60, maxSessionTtl: 120 * 24 * 60 * 60 }), 90 * DAY_MS);
 });
 
 test('deactivate-then-reactivate with no request in between still kills sessions', async () => {
