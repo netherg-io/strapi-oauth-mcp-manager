@@ -60,7 +60,7 @@
     "verify": "strapi-plugin verify",
     "test:ts:front": "tsc -p admin/tsconfig.json --noEmit",
     "test:ts:back": "tsc -p server/tsconfig.json --noEmit",
-    "test:e2e": "node test/e2e/oauth-flow.mjs && node test/e2e/admin-clients.mjs && node test/e2e/users.mjs && node test/e2e/client-token.mjs && node test/e2e/line-exchange.mjs",
+    "test:e2e": "node test/e2e/oauth-flow.mjs && node test/e2e/admin-clients.mjs && node test/e2e/users.mjs && node test/e2e/client-token.mjs && node test/e2e/line-exchange.mjs && node test/e2e/allow-user-permissions.mjs",
     "test": "node --import tsx --test test/unit/*.test.ts",
     "prepublishOnly": "npm test && npm run verify"
   },

@@ -69,6 +69,10 @@ export type AccessTokenResult =
 
 const MINTED_TOKEN_PREFIX = 'MCP OAuth · ';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** The only lifespans Strapi accepts for admin tokens (plus null for never). */
+const ADMIN_TOKEN_LIFESPAN_PRESETS_MS = [7 * DAY_MS, 30 * DAY_MS, 90 * DAY_MS];
+
 /** What a customer's app is told when LINE sign-in fails for a reason only an admin can fix. */
 const LINE_SIGN_IN_UNAVAILABLE = "LINE sign-in isn't available right now. Try again later.";
 
@@ -79,6 +83,40 @@ const unknownOrInactiveClient = () => new OAuthError('invalid_client', 'Unknown 
 const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
   const config = (): PluginConfig => strapi.config.get(`plugin::${PLUGIN_ID}`) as PluginConfig;
   const adminTokens = () => strapi.service('admin::api-token-admin') as any;
+  const revokedBeforeMemory = new Map<number, number>();
+  const revokedBeforeKey = (adminUserId: number) => `user-revoked-before:${adminUserId}`;
+  const pluginStore = () => (strapi as any).store?.({ type: 'plugin', name: PLUGIN_ID });
+
+  const getUserRevokedBefore = async (adminUserId: number): Promise<number> => {
+    const mem = revokedBeforeMemory.get(adminUserId) ?? 0;
+    const store = pluginStore();
+    if (!store) {
+      return mem;
+    }
+    try {
+      const stored = await store.get({ key: revokedBeforeKey(adminUserId) });
+      const persisted = typeof stored === 'number' && Number.isFinite(stored) ? stored : 0;
+      const best = Math.max(mem, persisted);
+      if (best > mem) {
+        revokedBeforeMemory.set(adminUserId, best);
+      }
+      return best;
+    } catch (error) {
+      strapi.log.error(`[${PLUGIN_ID}] Could not read revocation timestamp for user ${adminUserId}: ${(error as Error).message}`);
+      return mem;
+    }
+  };
+
+  const isRevokedForUser = async (grant: any): Promise<boolean> => {
+    const revokedBefore = await getUserRevokedBefore(grant.adminUserId);
+    if (!revokedBefore) {
+      return false;
+    }
+    if (!grant.createdAt) {
+      return true;
+    }
+    return new Date(grant.createdAt).getTime() <= revokedBefore;
+  };
 
   const normalizeClient = (row: any): OAuthClient => ({
     ...row,
@@ -122,12 +160,19 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
     const suffix = generateToken('', 4);
     const name = `${MINTED_TOKEN_PREFIX}${client.name.slice(0, 40)} · ${user.email} · ${suffix}`;
 
+    // A minted token must die with the grant at the latest: Strapi takes milliseconds,
+    // but only accepts the 7/30/90-day presets. Use the smallest preset covering the
+    // grant's absolute lifetime (capped at 90 days); the exact cap is enforced on
+    // refresh and resolve, so a covering preset never ends the session early.
+    const grantTtlMs = Math.min(((config() as any).maxSessionTtl ?? config().refreshTokenTtl) * 1000, 90 * DAY_MS);
+    const lifespan = ADMIN_TOKEN_LIFESPAN_PRESETS_MS.find((preset) => preset >= grantTtlMs) ?? 90 * DAY_MS;
+
     return adminTokens().create(
       {
         kind: 'admin',
         name,
         description: `Issued by ${PLUGIN_ID} when ${user.email} authorized "${client.name}" (${client.clientId}). Revoking it disconnects that client.`,
-        lifespan: null,
+        lifespan,
         adminPermissions,
         adminUserOwner: user.id,
       },
@@ -399,6 +444,10 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
         await this.revokeGrant(grant.id);
         throw new OAuthError('invalid_grant', 'Refresh token expired');
       }
+      if (await isRevokedForUser(grant)) {
+        await this.revokeGrant(grant.id);
+        throw new OAuthError('invalid_grant', 'This authorization was revoked');
+      }
       if (!(await adminTokens().getById(grant.adminTokenId)) || !(await isActiveUser(grant.adminUserId))) {
         await this.revokeGrant(grant.id);
         throw new OAuthError('invalid_grant', 'This authorization was revoked');
@@ -528,6 +577,10 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
       if (isExpired(grant.expiresAt)) {
         return { valid: false, reason: 'token_expired' };
       }
+      if (await isRevokedForUser(grant)) {
+        await this.revokeGrant(grant.id);
+        return { valid: false, reason: 'grant_revoked' };
+      }
 
       const adminToken = await adminTokens().getById(grant.adminTokenId, { includeDecryptedKey: true });
       if (!adminToken) {
@@ -547,8 +600,9 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
         return { valid: false, reason: 'grant_revoked' };
       }
       // Core already rejects tokens whose owner is inactive. The approving user is the owner,
-      // but check explicitly so a deactivated user is cut off even if that ever changes.
+      // but revoke explicitly so reactivating the user cannot resurrect the old session.
       if (!(await isActiveUser(grant.adminUserId))) {
+        await this.revokeGrant(grant.id);
         return { valid: false, reason: 'user_inactive' };
       }
 
@@ -663,6 +717,19 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
         strapi.log.info(`[${PLUGIN_ID}] Ended ${count} MCP session(s) because admin token ${adminTokenId} was deleted`);
       }
       return count;
+    },
+
+    /** Record a fail-safe watermark synchronously before deleting grants for a deactivated/deleted user. */
+    markUserRevoked(adminUserId: number): Promise<void> {
+      const timestamp = Math.max(Date.now(), revokedBeforeMemory.get(adminUserId) ?? 0);
+      revokedBeforeMemory.set(adminUserId, timestamp);
+      const store = pluginStore();
+      if (!store) {
+        return Promise.resolve();
+      }
+      return store.set({ key: revokedBeforeKey(adminUserId), value: timestamp }).catch((error: Error) => {
+        strapi.log.error(`[${PLUGIN_ID}] Could not persist revocation timestamp for user ${adminUserId}: ${error.message}`);
+      });
     },
 
     /** Revoke every session a user approved. Returns how many were revoked. */
