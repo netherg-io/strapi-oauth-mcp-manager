@@ -40,12 +40,23 @@ export const createLoginTracker = (
   maxTracked = LOGIN_MAX_TRACKED
 ): LoginTracker => {
   const failures = new Map<string, { count: number; resetAt: number }>();
+  const pruneExpired = (now: number) => {
+    for (const [other, otherEntry] of failures) {
+      if (otherEntry.resetAt < now) {
+        failures.delete(other);
+      }
+    }
+  };
   return {
     isLocked: (key) => {
+      const now = Date.now();
       const entry = failures.get(key);
-      if (!entry || entry.resetAt < Date.now()) {
+      if (!entry || entry.resetAt < now) {
         failures.delete(key);
-        return false;
+        pruneExpired(now);
+        // Fail closed: an untracked key is refused while the tracker is full,
+        // before any credential check runs.
+        return failures.size >= maxTracked;
       }
       return entry.count >= maxFailures;
     },
@@ -56,11 +67,7 @@ export const createLoginTracker = (
         failures.delete(key);
         if (failures.size >= maxTracked) {
           // Only expired entries may go: locked ones stay until their window passes.
-          for (const [other, otherEntry] of failures) {
-            if (otherEntry.resetAt < now) {
-              failures.delete(other);
-            }
-          }
+          pruneExpired(now);
           if (failures.size >= maxTracked) {
             return 'full';
           }
@@ -299,7 +306,7 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
           return false;
         }
       })();
-      if (fetchSite === 'cross-site' || !sameOrigin) {
+      if ((fetchSite !== undefined && fetchSite !== 'same-origin') || !sameOrigin) {
         return sendHtml(ctx, 403, renderErrorPage('Cross-site requests are not allowed.'));
       }
       const body = ctx.request.body ?? {};
@@ -439,9 +446,10 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
 
       const [, user, info] = await (strapi.service('admin::auth') as any).checkCredentials({ email, password });
       if (!user) {
-        const saturated =
-          ipLoginTracker.record(ip) === 'full' || (email !== '' && emailLoginTracker.record(email) === 'full');
-        if (saturated) {
+        // Evaluate both trackers: an IP result must not skip the email check.
+        const ipFull = ipLoginTracker.record(ip) === 'full';
+        const emailFull = email !== '' && emailLoginTracker.record(email) === 'full';
+        if (ipFull || emailFull) {
           return rerender(429, 'Too many failed attempts. Wait 15 minutes and try again.');
         }
         return rerender(
