@@ -15,6 +15,7 @@ const matchesCondition = (value: any, condition: any): boolean => {
   if (condition === null) return value === null || value === undefined;
   if (typeof condition === 'object' && !Array.isArray(condition)) {
     if ('$in' in condition) return condition.$in.includes(value);
+    if ('$notIn' in condition) return !condition.$notIn.includes(value);
     if ('$lt' in condition) return value < condition.$lt;
     // A relation filter such as { adminUserOwner: { id: 1 } }.
     return value !== null && typeof value === 'object' && matches(value, condition);

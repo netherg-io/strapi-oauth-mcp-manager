@@ -468,6 +468,10 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
         if (!Array.isArray(redirectUris) || redirectUris.length === 0 || redirectUris.length > 10) {
           throw new OAuthError('invalid_redirect_uri', 'redirect_uris must be a non-empty array');
         }
+        const tooLong = redirectUris.find((uri: unknown) => typeof uri === 'string' && uri.length > 2048);
+        if (tooLong !== undefined) {
+          throw new OAuthError('invalid_redirect_uri', 'redirect_uris entries must be at most 2048 characters');
+        }
         const invalid = redirectUris.find((uri: unknown) => !isAllowedRegisteredRedirectUri(uri));
         if (invalid !== undefined) {
           throw new OAuthError(

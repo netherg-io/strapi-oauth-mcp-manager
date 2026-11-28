@@ -35,6 +35,11 @@ export interface PluginConfig {
   identityProviders: IdentityProvidersConfig;
   /** Lifetime of a customer session from token exchange, in seconds. There is no refresh token. */
   endUserAccessTokenTtl: number;
+  /**
+   * How many self-registered (dynamic) clients may exist. Further registrations are
+   * rejected until old ones are used or cleaned up.
+   */
+  maxDynamicClients: number;
 }
 
 export default {
@@ -48,9 +53,10 @@ export default {
     allowUserPermissions: false,
     identityProviders: {},
     endUserAccessTokenTtl: 60 * 60,
+    maxDynamicClients: 500,
   } satisfies PluginConfig,
   validator(config: Partial<PluginConfig>) {
-    for (const key of ['accessTokenTtl', 'refreshTokenTtl', 'authorizationCodeTtl', 'refreshTokenReuseWindow', 'cleanupIntervalMs'] as const) {
+    for (const key of ['accessTokenTtl', 'refreshTokenTtl', 'authorizationCodeTtl', 'refreshTokenReuseWindow', 'cleanupIntervalMs', 'maxDynamicClients'] as const) {
       if (config[key] !== undefined && (typeof config[key] !== 'number' || config[key] < 0)) {
         throw new Error(`[strapi-oauth-mcp-manager] config.${key} must be a non-negative number`);
       }
