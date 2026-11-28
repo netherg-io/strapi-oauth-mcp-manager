@@ -84,7 +84,7 @@ export const matchRedirectUri = (redirectUri: string, allowedPatterns: string[])
  * lookalike schemes such as evil://claude.ai/cb) is rejected. No wildcards, no fragments.
  */
 export const isAllowedRegisteredRedirectUri = (value: unknown): value is string => {
-  if (typeof value !== 'string' || value.includes('*')) {
+  if (typeof value !== 'string' || value.includes('*') || value.includes('#')) {
     return false;
   }
   let url: URL;
@@ -102,7 +102,8 @@ export const isAllowedRegisteredRedirectUri = (value: unknown): value is string 
   if (url.protocol === 'http:') {
     return LOOPBACK_HOSTS.has(url.hostname);
   }
-  return /^[a-zA-Z][a-zA-Z0-9+.-]*\.[a-zA-Z0-9+.-]+:$/.test(url.protocol);
+  // Private-use schemes for native apps: reverse-domain, dot-separated, letters/digits/hyphen only.
+  return /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)+:$/i.test(url.protocol);
 };
 
 export const normalizeRedirectUris = (value: unknown): string[] => {
