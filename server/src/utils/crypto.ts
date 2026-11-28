@@ -37,7 +37,10 @@ export const verifyPkce = (codeVerifier: string, codeChallenge: string) => {
  */
 export const signConsentTicket = (secret: string, userId: number, binding: string, ttlSeconds = 600) => {
   const expiresAt = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const payload = `${userId}.${expiresAt}`;
+  // A random nonce per ticket: two sign-ins in the same second for the same request
+  // must not produce the same ticket, or the second would look like a replay.
+  const nonce = randomBytes(16).toString('base64url');
+  const payload = `${userId}.${expiresAt}-${nonce}`;
   const signature = createHmac('sha256', secret).update(`${payload}.${binding}`).digest('base64url');
   return `${payload}.${signature}`;
 };
@@ -58,11 +61,12 @@ export const verifyConsentTicket = (secret: string, ticket: string, binding: str
   if (parts.length !== 3) {
     return null;
   }
-  const [userId, expiresAt, signature] = parts;
+  const [userId, expiresAtAndNonce, signature] = parts;
+  const expiresAt = /^\d+-([A-Za-z0-9_-]{22})$/.test(expiresAtAndNonce ?? '') ? expiresAtAndNonce.split('-', 1)[0] : '';
   if (!/^\d+$/.test(userId) || !expiresAt || !signature || Number(expiresAt) < Date.now() / 1000) {
     return null;
   }
-  const expected = createHmac('sha256', secret).update(`${userId}.${expiresAt}.${binding}`).digest('base64url');
+  const expected = createHmac('sha256', secret).update(`${userId}.${expiresAtAndNonce}.${binding}`).digest('base64url');
   return safeEqual(signature, expected) ? Number(userId) : null;
 };
 
@@ -76,11 +80,15 @@ export const consumeConsentTicket = (ticket: string): boolean => {
   if (parts.length !== 3 || !parts[2]) {
     return false;
   }
+  const match = /^(\d+)-[A-Za-z0-9_-]{22}$/.exec(parts[1] ?? '');
   const now = Date.now() / 1000;
+  if (!match || Number(match[1]) < now) {
+    return false;
+  }
   pruneUsedConsentTickets(now);
   if (usedConsentTickets.has(parts[2]) || usedConsentTickets.size >= MAX_USED_CONSENT_TICKETS) {
     return false;
   }
-  usedConsentTickets.set(parts[2], Number(parts[1]) || now);
+  usedConsentTickets.set(parts[2], Number(match[1]));
   return true;
 };

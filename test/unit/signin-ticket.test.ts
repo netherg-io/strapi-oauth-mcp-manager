@@ -15,6 +15,17 @@ test('consent tickets are single-use', () => {
   assert.equal(consumeConsentTicket(ticket), false);
 });
 
+test('two sign-ins for the same request get independent tickets', () => {
+  const binding = bindingFor();
+  const first = signConsentTicket('secret', 7, binding);
+  const second = signConsentTicket('secret', 7, binding);
+  assert.notEqual(first, second);
+  assert.equal(verifyConsentTicket('secret', first, binding), 7);
+  assert.equal(verifyConsentTicket('secret', second, binding), 7);
+  assert.equal(consumeConsentTicket(first), true);
+  assert.equal(consumeConsentTicket(second), true);
+});
+
 test('consent tickets reject extra segments and rebound requests', () => {
   const binding = bindingFor('scope', 'http://localhost:1337/mcp');
   const ticket = signConsentTicket('secret', 7, binding);
