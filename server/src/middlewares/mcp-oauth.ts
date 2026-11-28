@@ -33,7 +33,9 @@ const unauthorized = (ctx: any, strapi: Core.Strapi, error?: { code: string; des
 
 const mcpOauthMiddleware = (_config: unknown, { strapi }: { strapi: Core.Strapi }) => {
   return async (ctx: any, next: () => Promise<void>) => {
-    if (ctx.path !== MCP_PATH || ctx.method !== 'POST') {
+    // Match the route the way the router does: core answers /mcp regardless of
+    // trailing slashes or case, so /mcp/ and /MCP must go through the same gate.
+    if ((ctx.path ?? '').replace(/\/+$/, '').toLowerCase() !== MCP_PATH || ctx.method !== 'POST') {
       return next();
     }
 
@@ -66,8 +68,19 @@ const mcpOauthMiddleware = (_config: unknown, { strapi }: { strapi: Core.Strapi 
     }
 
     // Core reads ctx.request.header.authorization, which is the same object as req.headers.
+    // Restore the caller's header afterwards so nothing downstream (or after a throw)
+    // ever sees the swapped admin key.
+    const originalAuthorization = ctx.request.headers.authorization;
     ctx.request.headers.authorization = `Bearer ${result.adminAccessKey}`;
-    return next();
+    try {
+      return await next();
+    } finally {
+      if (originalAuthorization === undefined) {
+        delete ctx.request.headers.authorization;
+      } else {
+        ctx.request.headers.authorization = originalAuthorization;
+      }
+    }
   };
 };
 
