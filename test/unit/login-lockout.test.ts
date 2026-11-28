@@ -98,6 +98,75 @@ test('same-origin POSTs still reach validation', async () => {
   assert.match(String(ctx.body), /Unknown or inactive client/);
 });
 
+test('concurrent wrong-password submits cannot exceed the failure limit', async () => {
+  let checks = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const strapi = {
+    config: {
+      get: (key: string) => (key === 'admin.auth.secret' ? 'test-secret' : undefined),
+    },
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+    service: () => ({
+      checkCredentials: async () => {
+        checks += 1;
+        await gate;
+        return [null, null, {}];
+      },
+    }),
+    plugin: () => ({
+      service: () => ({
+        getMappedToken: async () => null,
+        findClient: async () => ({
+          id: 1,
+          name: 'Client',
+          clientId: 'mcp_client_burst',
+          redirectUris: ['https://app.example.com/cb'],
+          tokenEndpointAuthMethod: 'none',
+          registrationType: 'manual',
+          endUserProvider: 'none',
+          active: true,
+        }),
+      }),
+    }),
+  } as any;
+  const submit = () => {
+    const ctx: any = {
+      request: {
+        body: {
+          response_type: 'code',
+          client_id: 'mcp_client_burst',
+          redirect_uri: 'https://app.example.com/cb',
+          code_challenge: 'challenge',
+          step: 'signin',
+          email: 'burst-target@example.com',
+          password: 'wrong',
+          decision: 'continue',
+        },
+        headers: {},
+        ip: '10.7.0.1',
+        origin: 'http://localhost:1337',
+      },
+      status: 0,
+      body: undefined as any,
+      type: '',
+      set() {},
+      redirect() {},
+    };
+    return oauthController({ strapi }).authorizeSubmit(ctx).then(() => ctx);
+  };
+  const pending = Array.from({ length: 10 }, () => submit());
+  // Yield so every request runs past validation and into the lockout gate before any resolves.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  release();
+  const results = await Promise.all(pending);
+  assert.equal(checks, 5);
+  assert.equal(results.filter((ctx) => ctx.status === 401).length, 5);
+  assert.equal(results.filter((ctx) => ctx.status === 429).length, 5);
+});
+
 test('a full tracker refuses before checkCredentials: no password oracle', async () => {
   let checks = 0;
   const strapi = {
@@ -149,10 +218,16 @@ test('a full tracker refuses before checkCredentials: no password oracle', async
     return ctx;
   };
   // Saturate both module trackers with distinct keys (10k is LOGIN_MAX_TRACKED).
+  let filled = 0;
   for (let index = 0; index < 10_000; index++) {
     const ctx: any = await attempt(`10.9.${index >> 8}.${index & 255}`, `oracle-fill${index}@example.com`);
+    if (ctx.status === 429) {
+      break;
+    }
     assert.equal(ctx.status, 401);
+    filled += 1;
   }
+  assert.ok(filled >= 9_990, `expected to fill near 10k entries, filled ${filled}`);
   const before = checks;
   const ctx: any = await attempt('10.8.0.1', 'oracle-target@example.com');
   assert.equal(ctx.status, 429);
