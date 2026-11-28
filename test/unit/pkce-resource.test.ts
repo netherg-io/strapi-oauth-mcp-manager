@@ -78,6 +78,31 @@ test('a foreign resource on /authorize fails with invalid_target', async () => {
   assert.equal(new URL(ctx.redirected!).searchParams.get('error'), 'invalid_target');
 });
 
+test('a non-string resource on /authorize fails instead of being skipped', async () => {
+  for (const resource of [['https://evil.example.com/mcp'], { toString: () => 'https://evil.example.com/mcp' }]) {
+    const ctx = authorizeCtx({
+      response_type: 'code',
+      client_id: confidentialClient.clientId,
+      redirect_uri: 'https://app.example.com/cb',
+      code_challenge: 'challenge',
+    } as any);
+    (ctx.query as any).resource = resource as any;
+    await oauthController({ strapi: strapiFor(serviceWithClient()) }).authorize(ctx);
+    assert.equal(ctx.status, 302, JSON.stringify(resource));
+    assert.equal(new URL(ctx.redirected!).searchParams.get('error'), 'invalid_target');
+  }
+  // null counts as omitted, like an absent param: the consent page renders.
+  const omitted = authorizeCtx({
+    response_type: 'code',
+    client_id: confidentialClient.clientId,
+    redirect_uri: 'https://app.example.com/cb',
+    code_challenge: 'challenge',
+  } as any);
+  (omitted.query as any).resource = null;
+  await oauthController({ strapi: strapiFor(serviceWithClient()) }).authorize(omitted);
+  assert.equal(omitted.status, 200);
+});
+
 test('the consent page shows the server resource, never the request param', async () => {
   const ctx = authorizeCtx({
     response_type: 'code',
@@ -108,6 +133,28 @@ test('a foreign resource on /token fails with invalid_target', async () => {
   assert.equal(ctx.status, 400);
   assert.equal(ctx.body.error, 'invalid_target');
   assert.equal(exchanged, false);
+});
+
+test('a non-string resource on /token fails instead of being skipped', async () => {
+  let exchanged = false;
+  const service = {
+    findClient: undefined,
+    authenticateClient: async () => ({ ...confidentialClient }),
+    exchangeAuthorizationCode: async () => (exchanged = true, {}),
+  };
+  for (const resource of [['https://evil.example.com/mcp'], 42]) {
+    exchanged = false;
+    const ctx = {
+      request: { body: { client_id: 'mcp_client_conf', grant_type: 'authorization_code', code: 'x', resource }, headers: {}, origin: 'http://localhost:1337' },
+      status: 0,
+      body: undefined as any,
+      set() {},
+    };
+    await oauthController({ strapi: strapiFor(service) }).token(ctx);
+    assert.equal(ctx.status, 400, JSON.stringify(resource));
+    assert.equal(ctx.body.error, 'invalid_target');
+    assert.equal(exchanged, false);
+  }
 });
 
 test('a code without a challenge can no longer be exchanged', async () => {
