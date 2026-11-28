@@ -3,6 +3,7 @@ import mcpOauthMiddleware from './middlewares/mcp-oauth';
 import { PLUGIN_ID } from './pluginId';
 import type { PluginConfig } from './config';
 import type { OAuthService } from './services/oauth';
+import { hashToken } from './utils/crypto';
 import { MCP_PATH, isInsecureOrigin } from './utils/url';
 
 let cleanupTimer: NodeJS.Timeout | undefined;
@@ -53,6 +54,25 @@ const bootstrap = async ({ strapi }: { strapi: Core.Strapi }) => {
   ] as any);
 
   const service: OAuthService = strapi.plugin(PLUGIN_ID).service('oauth');
+
+  // Client secrets used to be stored in plaintext: hash any that still are.
+  // Already-hashed values (a SHA-256 hex digest) are left alone, as are empty ones.
+  try {
+    const clientUid = `plugin::${PLUGIN_ID}.mcp-oauth-client`;
+    const clients = await strapi.db.query(clientUid).findMany({ select: ['id', 'clientSecret'] });
+    let migrated = 0;
+    for (const client of clients) {
+      if (typeof client.clientSecret === 'string' && client.clientSecret !== '' && !/^[0-9a-f]{64}$/.test(client.clientSecret)) {
+        await strapi.db.query(clientUid).update({ where: { id: client.id }, data: { clientSecret: hashToken(client.clientSecret) } });
+        migrated += 1;
+      }
+    }
+    if (migrated > 0) {
+      strapi.log.info(`[${PLUGIN_ID}] Hashed ${migrated} plaintext client secret(s)`);
+    }
+  } catch (error) {
+    strapi.log.error(`[${PLUGIN_ID}] Could not migrate client secrets: ${(error as Error).message}`);
+  }
 
   // End sessions as soon as their admin token is deleted, whether someone deletes it in
   // Settings → Admin Tokens or Strapi removes it along with its owner.

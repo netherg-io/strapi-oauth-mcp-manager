@@ -246,8 +246,25 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
         throw unknownOrInactiveClient();
       }
       if (client.tokenEndpointAuthMethod !== 'none') {
-        if (!clientSecret || !client.clientSecret || !safeEqual(clientSecret, client.clientSecret)) {
+        if (!clientSecret || !client.clientSecret) {
           throw new OAuthError('invalid_client', 'Invalid client credentials', 401);
+        }
+        const hashed = hashToken(clientSecret);
+        if (/^[0-9a-f]{64}$/.test(client.clientSecret)) {
+          if (!safeEqual(hashed, client.clientSecret)) {
+            throw new OAuthError('invalid_client', 'Invalid client credentials', 401);
+          }
+        } else {
+          if (!safeEqual(clientSecret, client.clientSecret)) {
+            throw new OAuthError('invalid_client', 'Invalid client credentials', 401);
+          }
+          // Lazy migration when bootstrap's scan failed: re-hash on first successful auth.
+          await strapi.db
+            .query(UID.client)
+            .update({ where: { id: client.id }, data: { clientSecret: hashed } })
+            .catch((error) =>
+              strapi.log.warn(`[${PLUGIN_ID}] Could not hash plaintext client secret for ${client.clientId}: ${(error as Error).message}`)
+            );
         }
       }
       return client;
@@ -263,11 +280,12 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
       const clientSecret =
         input.tokenEndpointAuthMethod === 'none' ? null : generateToken(TOKEN_PREFIX.clientSecret);
 
+      // The secret is shown once: only its hash is stored.
       await strapi.db.query(UID.client).create({
         data: {
           name: (input.clientName || 'Unnamed MCP client').slice(0, 100),
           clientId,
-          clientSecret,
+          clientSecret: clientSecret ? hashToken(clientSecret) : null,
           redirectUris: input.redirectUris,
           tokenEndpointAuthMethod: input.tokenEndpointAuthMethod,
           registrationType: 'dynamic',
@@ -780,7 +798,7 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
         data: {
           name: input.name.slice(0, 100),
           clientId,
-          clientSecret,
+          clientSecret: clientSecret ? hashToken(clientSecret) : null,
           redirectUris: rules.redirectUris,
           tokenEndpointAuthMethod: rules.confidential ? 'client_secret_post' : 'none',
           registrationType: 'manual',
