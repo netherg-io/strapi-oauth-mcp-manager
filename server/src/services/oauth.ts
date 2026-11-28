@@ -273,7 +273,25 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
     }) {
       const existing = await strapi.db.query(UID.client).count({ where: { registrationType: 'dynamic' } });
       if (existing >= (config().maxDynamicClients ?? 500)) {
-        throw new OAuthError('invalid_client_metadata', 'Too many registered clients. Try again later.', 429);
+        // Full: evict the oldest dynamic client that holds no grants, so legitimate onboarding
+        // is not blocked for 24h by a flood. If every client holds a grant, refuse instead.
+        const oldest = await strapi.db.query(UID.client).findMany({
+          where: { registrationType: 'dynamic' },
+          orderBy: { createdAt: 'asc' },
+          select: ['id', 'clientId'],
+        });
+        let evicted = false;
+        for (const candidate of oldest as any[]) {
+          const grantCount = await strapi.db.query(UID.grant).count({ where: { clientId: candidate.clientId } });
+          if (grantCount === 0) {
+            await strapi.db.query(UID.client).delete({ where: { id: candidate.id } });
+            evicted = true;
+            break;
+          }
+        }
+        if (!evicted) {
+          throw new OAuthError('invalid_client_metadata', 'Too many registered clients. Try again later.', 429);
+        }
       }
       const clientId = generateToken(TOKEN_PREFIX.clientId, 16);
       const clientSecret =
