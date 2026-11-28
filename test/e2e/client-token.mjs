@@ -1,6 +1,6 @@
 // Clients mapped to one admin token: the token is used for every session, and only its owner can approve.
 import {
-  BASE, PLUGIN, adminSession, authorize, check, contentPermission, exchangeCode, finish, mcp, toolNames,
+  BASE, PLUGIN, adminSession, authorize, check, contentPermission, exchangeCode, finish, mcp, pkce, toolNames,
 } from './helpers.mjs';
 
 const REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -39,9 +39,10 @@ check('client list shows the mapped token and owner', listed.adminToken?.name ==
 
 const authParams = { response_type: 'code', client_id: client.clientId, redirect_uri: REDIRECT, state: 'm' };
 const connect = async (access, email, password) => {
-  const flow = await authorize({ authParams, access, email, password });
+  const { verifier, challenge } = pkce();
+  const flow = await authorize({ authParams: { ...authParams, code_challenge: challenge, code_challenge_method: 'S256' }, access, email, password });
   const tokens = flow.code
-    ? (await exchangeCode({ code: flow.code, redirect_uri: REDIRECT, client_id: client.clientId, client_secret: client.clientSecret })).body
+    ? (await exchangeCode({ code: flow.code, redirect_uri: REDIRECT, client_id: client.clientId, client_secret: client.clientSecret, code_verifier: verifier })).body
     : null;
   return { flow, tokens };
 };

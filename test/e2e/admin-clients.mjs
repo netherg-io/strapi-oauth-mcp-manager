@@ -1,6 +1,6 @@
 // Confidential clients created in the admin panel, and every way to revoke access.
 import {
-  BASE, PLUGIN, adminSession, authorize, callTool, check, contentPermission, exchangeCode, finish, mcp, toolNames,
+  BASE, PLUGIN, adminSession, authorize, callTool, check, contentPermission, exchangeCode, finish, mcp, pkce, toolNames,
 } from './helpers.mjs';
 
 const REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -20,16 +20,25 @@ check('create confidential client', res.status === 201 && client?.clientSecret?.
 const editorToken = await admin.createAdminToken('E2E editor', ['read', 'create', 'update', 'publish'].map(contentPermission));
 const readToken = await admin.createAdminToken('E2E reader', [contentPermission('read')]);
 
+const pkceParams = () => {
+  const { verifier, challenge } = pkce();
+  return { verifier, auth: { code_challenge: challenge, code_challenge_method: 'S256' } };
+};
+
 const connect = async (tokenId) => {
-  const flow = await authorize({ authParams: { response_type: 'code', client_id: client.clientId, redirect_uri: REDIRECT, state: 's' }, access: `token:${tokenId}` });
-  return exchangeCode({ code: flow.code, redirect_uri: REDIRECT, client_id: client.clientId, client_secret: client.clientSecret });
+  const { verifier, auth } = pkceParams();
+  const flow = await authorize({ authParams: { response_type: 'code', client_id: client.clientId, redirect_uri: REDIRECT, state: 's', ...auth }, access: `token:${tokenId}` });
+  return exchangeCode({ code: flow.code, redirect_uri: REDIRECT, client_id: client.clientId, client_secret: client.clientSecret, code_verifier: verifier });
 };
 
 // Secret checks
-const flow = await authorize({ authParams: { response_type: 'code', client_id: client.clientId, redirect_uri: REDIRECT }, access: `token:${readToken.id}` });
-check('confidential client may skip PKCE', !!flow.code);
+const refused = await authorize({ authParams: { response_type: 'code', client_id: client.clientId, redirect_uri: REDIRECT }, access: `token:${readToken.id}` });
+check('confidential client without PKCE is refused', !refused.code && refused.response.status === 302);
+const { verifier: secretVerifier, auth: secretAuth } = pkceParams();
+const flow = await authorize({ authParams: { response_type: 'code', client_id: client.clientId, redirect_uri: REDIRECT, ...secretAuth }, access: `token:${readToken.id}` });
+check('confidential client with PKCE gets a code', !!flow.code);
 const basic = 'Basic ' + Buffer.from(`${client.clientId}:wrong`).toString('base64');
-check('wrong client secret → 401', (await exchangeCode({ code: flow.code, redirect_uri: REDIRECT }, { Authorization: basic })).status === 401);
+check('wrong client secret → 401', (await exchangeCode({ code: flow.code, redirect_uri: REDIRECT, code_verifier: secretVerifier }, { Authorization: basic })).status === 401);
 const malformed = 'Basic ' + Buffer.from(`%zz:${client.clientSecret}`).toString('base64');
 check('malformed Basic credentials → 401 invalid_client', await exchangeCode({ code: 'x', redirect_uri: REDIRECT }, { Authorization: malformed }).then((r) => r.status === 401 && r.body.error === 'invalid_client'));
 const noColon = 'Basic ' + Buffer.from('no-separator').toString('base64');
