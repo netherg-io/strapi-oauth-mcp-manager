@@ -22,7 +22,7 @@ if (!user) {
   });
   user = (await superAdmin.call('GET', `/admin/users?filters[email][$eq]=${encodeURIComponent(email)}`)).body.data.results[0];
 }
-await superAdmin.call('PUT', `/admin/users/${user.id}`, { isActive: true, blocked: false });
+await superAdmin.call('PUT', `/admin/users/${user.id}`, { isActive: true });
 
 const reg = (await registerClient({ client_name: 'E2E mint', redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none' })).body;
 check('registration returns 201', !!reg.client_id, reg.client_id ?? '');
@@ -53,11 +53,11 @@ if (minted?.expiresAt) {
   check('minted token covers the session lifetime (not just 30d)', false, 'no expiresAt');
 }
 
-// Finding 3: block then unblock with no OAuth request in between still kills the session.
-await superAdmin.call('PUT', `/admin/users/${user.id}`, { blocked: true });
-await superAdmin.call('PUT', `/admin/users/${user.id}`, { blocked: false });
-check('old access token is dead after block+unblock', (await mcp(current.access_token, 'tools/list')).status === 401);
-check('refresh is dead after block+unblock', (await refresh({ refresh_token: current.refresh_token, client_id: reg.client_id })).status === 400);
+// Finding 3: deactivate then reactivate with no OAuth request in between still kills the session.
+await superAdmin.call('PUT', `/admin/users/${user.id}`, { isActive: false });
+await superAdmin.call('PUT', `/admin/users/${user.id}`, { isActive: true });
+check('old access token is dead after deactivate+reactivate', (await mcp(current.access_token, 'tools/list')).status === 401);
+check('refresh is dead after deactivate+reactivate', (await refresh({ refresh_token: current.refresh_token, client_id: reg.client_id })).status === 400);
 
 await deleteClient(superAdmin, reg.client_id);
 finish();
