@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import pluginConfig from '../../server/src/config';
 import oauthService from '../../server/src/services/oauth';
 import { hashToken } from '../../server/src/utils/crypto';
 import { inMemoryStrapi } from './helpers/in-memory-strapi';
+
+// A fixed PKCE pair (S256): every code is issued for a challenge now.
+const codeVerifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 
 const client = {
   id: 1,
@@ -60,8 +64,8 @@ test('minted admin tokens expire with the grant', async () => {
         adminUserId: 1,
         adminTokenId: null,
         redirectUri: 'https://app.example.com/cb',
-        codeChallenge: null,
-        codeChallengeMethod: null,
+        codeChallenge: createHash('sha256').update(codeVerifier).digest('base64url'),
+        codeChallengeMethod: 'S256',
         scope: null,
         resource: null,
         expiresAt: new Date(Date.now() + 600_000).toISOString(),
@@ -88,6 +92,9 @@ test('minted admin tokens expire with the grant', async () => {
       return (world.strapi as any).service(name);
     },
   } as any;
-  await oauthService({ strapi }).exchangeAuthorizationCode(client, { code: 'code-value', redirectUri: 'https://app.example.com/cb' });
+  await oauthService({ strapi }).exchangeAuthorizationCode(
+    client,
+    { code: 'code-value', redirectUri: 'https://app.example.com/cb', codeVerifier }
+  );
   assert.equal(createdWith.lifespan, pluginConfig.default.refreshTokenTtl * 1000);
 });

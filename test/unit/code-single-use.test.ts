@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import oauthService, { OAuthError } from '../../server/src/services/oauth';
 import { hashToken } from '../../server/src/utils/crypto';
 import { inMemoryStrapi } from './helpers/in-memory-strapi';
+
+// A fixed PKCE pair (S256): every code is issued for a challenge now.
+const codeVerifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
 
 const client = {
   id: 1,
@@ -27,8 +32,8 @@ const worldWithCode = () => {
         adminUserId: 1,
         adminTokenId: 7,
         redirectUri: 'https://app.example.com/cb',
-        codeChallenge: null,
-        codeChallengeMethod: null,
+        codeChallenge,
+        codeChallengeMethod: 'S256',
         scope: null,
         resource: null,
         expiresAt: new Date(Date.now() + 600_000).toISOString(),
@@ -41,7 +46,10 @@ const worldWithCode = () => {
 };
 
 const exchange = (service: ReturnType<typeof oauthService>) =>
-  service.exchangeAuthorizationCode({ ...client } as any, { code: 'code-value', redirectUri: 'https://app.example.com/cb' });
+  service.exchangeAuthorizationCode(
+    { ...client } as any,
+    { code: 'code-value', redirectUri: 'https://app.example.com/cb', codeVerifier }
+  );
 
 test('two concurrent requests spend one code only once', async () => {
   const { service, grants } = worldWithCode();
