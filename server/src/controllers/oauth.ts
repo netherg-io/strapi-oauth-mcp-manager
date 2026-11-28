@@ -505,18 +505,16 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
         if (ipFull || emailFull) {
           return rerender(429, 'Too many failed attempts. Wait 15 minutes and try again.');
         }
-        return rerender(
-          401,
-          info?.message === 'User not active' ? 'This admin account is not active.' : 'Invalid email or password.'
-        );
-      }
-      ipLoginTracker.reset(ip);
-      if (email !== '') {
-        emailLoginTracker.reset(email);
+        return rerender(401, info?.message === 'User not active' ? 'This admin account is not active.' : 'Invalid email or password.');
       }
       if (user.isActive !== true || user.blocked === true) {
         strapi.log.warn(`[${PLUGIN_ID}] Refused sign-in for inactive or blocked admin ${email}`);
         return rerender(403, 'This admin account is not active.');
+      }
+      // A correct password clears the lockout, but only for an account that may sign in.
+      ipLoginTracker.reset(ip);
+      if (email !== '') {
+        emailLoginTracker.reset(email);
       }
 
       const mappingError = mappedTokenError(user);

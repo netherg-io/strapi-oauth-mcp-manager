@@ -67,7 +67,16 @@ export const verifyConsentTicket = (secret: string, ticket: string, binding: str
     return null;
   }
   const expected = createHmac('sha256', secret).update(`${userId}.${expiresAtAndNonce}.${binding}`).digest('base64url');
-  return safeEqual(signature, expected) ? Number(userId) : null;
+  if (!safeEqual(signature, expected)) {
+    return null;
+  }
+  // A spent ticket must not verify, even for `decision=refresh`: otherwise a captured
+  // ticket still leaks the admin email and token list after the code was minted.
+  pruneUsedConsentTickets(Date.now() / 1000);
+  if (usedConsentTickets.has(signature)) {
+    return null;
+  }
+  return Number(userId);
 };
 
 /**
