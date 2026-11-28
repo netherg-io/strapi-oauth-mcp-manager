@@ -66,3 +66,31 @@ test('bootstrap hashes plaintext secrets in place and leaves hashes alone', asyn
   assert.equal(world.clients[3].clientSecret, '');
   assert.ok(infos.some((message) => message.includes('Hashed 1 plaintext client secret')));
 });
+
+test('authenticateClient lazily hashes an unmigrated plaintext secret on match', async () => {
+  const world = inMemoryStrapi({
+    clients: [
+      {
+        id: 1,
+        name: 'Unmigrated',
+        clientId: 'mcp_client_plain',
+        clientSecret: 'mcp_secret_plaintext',
+        redirectUris: [],
+        tokenEndpointAuthMethod: 'client_secret_post',
+        registrationType: 'manual',
+        active: true,
+      },
+    ],
+  });
+  const service = oauthService({ strapi: world.strapi });
+
+  await assert.rejects(() => service.authenticateClient('mcp_client_plain', 'wrong-secret'), /Invalid client credentials/);
+  assert.equal(world.clients[0].clientSecret, 'mcp_secret_plaintext');
+
+  const client = await service.authenticateClient('mcp_client_plain', 'mcp_secret_plaintext');
+  assert.equal(client.clientId, 'mcp_client_plain');
+  assert.equal(world.clients[0].clientSecret, hashToken('mcp_secret_plaintext'));
+
+  const again = await service.authenticateClient('mcp_client_plain', 'mcp_secret_plaintext');
+  assert.equal(again.clientId, 'mcp_client_plain');
+});
