@@ -326,7 +326,7 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
         throw new OAuthError('invalid_grant', 'Invalid authorization code');
       }
 
-      if (!codeRow || codeRow.clientId !== client.clientId) {
+      if (codeRow.clientId !== client.clientId) {
         throw new OAuthError('invalid_grant', 'Invalid authorization code');
       }
       if (isExpired(codeRow.expiresAt)) {
