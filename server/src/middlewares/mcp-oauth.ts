@@ -69,17 +69,13 @@ const mcpOauthMiddleware = (_config: unknown, { strapi }: { strapi: Core.Strapi 
 
     // Core reads ctx.request.header.authorization, which is the same object as req.headers.
     // Restore the caller's header afterwards so nothing downstream (or after a throw)
-    // ever sees the swapped admin key.
-    const originalAuthorization = ctx.request.headers.authorization;
+    // ever sees the swapped admin key. The header held a Bearer token here, so it is defined.
+    const originalAuthorization = ctx.request.headers.authorization as string;
     ctx.request.headers.authorization = `Bearer ${result.adminAccessKey}`;
     try {
       return await next();
     } finally {
-      if (originalAuthorization === undefined) {
-        delete ctx.request.headers.authorization;
-      } else {
-        ctx.request.headers.authorization = originalAuthorization;
-      }
+      ctx.request.headers.authorization = originalAuthorization;
     }
   };
 };
