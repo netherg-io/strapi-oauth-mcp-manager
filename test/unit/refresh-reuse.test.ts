@@ -124,9 +124,107 @@ test('refresh revokes when the admin token key changed or expired', async () => 
 test('grants die at maxSessionTtl', async () => {
   assert.equal(pluginConfig.default.maxSessionTtl, 90 * 24 * 60 * 60);
   assert.throws(() => pluginConfig.validator({ maxSessionTtl: -1 }), /maxSessionTtl/);
+  assert.throws(() => pluginConfig.validator({ maxSessionTtl: NaN }), /maxSessionTtl/);
+  assert.throws(() => pluginConfig.validator({ maxSessionTtl: 0 }), /maxSessionTtl/);
+  assert.throws(() => pluginConfig.validator({ maxSessionTtl: Number.POSITIVE_INFINITY }), /maxSessionTtl/);
   const { service, grants } = setup({ createdAt: minutesAgo(91 * 24 * 60) });
   await assert.rejects(() => service.refreshGrant(client, 'rt-current'), invalidGrant);
   assert.equal(grants.length, 0);
+});
+
+test('eleven rotations still remember the first token, so its reuse revokes', async () => {
+  const { service, grants } = setup();
+  const tokens: string[] = ['rt-current'];
+  for (let index = 0; index < 11; index++) {
+    const response = await service.refreshGrant(client, tokens[tokens.length - 1]);
+    assert.ok(response.refresh_token);
+    tokens.push(response.refresh_token as string);
+  }
+  // All 11 presented hashes are retained (the old slice(-10) kept only 10).
+  assert.equal(grants[0].rotatedRefreshTokenHashes.length, 11);
+  // Age the first rotation past the reuse window, then reuse it: the session dies.
+  grants[0].rotatedRefreshTokenHashes[0].at = minutesAgo(60);
+  await assert.rejects(() => service.refreshGrant(client, tokens[0]), invalidGrant);
+  assert.equal(grants.length, 0);
+});
+
+test('rotating past the cap ends the session', async () => {
+  const filler = Array.from({ length: 2500 }, (_, index) => ({ hash: `old-${index}`, at: minutesAgo(60) }));
+  const { service, grants } = setup({
+    rotatedRefreshTokenHashes: filler,
+    previousRefreshTokenHash: 'old-2499',
+    rotatedAt: minutesAgo(60),
+  });
+  await assert.rejects(() => service.refreshGrant(client, 'rt-current'), invalidGrant);
+  assert.equal(grants.length, 0);
+});
+
+test('resolving with an expired backing admin token kills the grant', async () => {
+  const world = inMemoryStrapi({
+    grants: [
+      {
+        id: 1,
+        clientId: client.clientId,
+        adminUserId: 1,
+        adminTokenId: 7,
+        ownsAdminToken: false,
+        adminKeyHash: hashToken('key-7'),
+        accessTokenHash: hashToken('at-current'),
+        refreshTokenHash: hashToken('rt-current'),
+        scope: null,
+        resource: null,
+        expiresAt: minutesAhead(60),
+        refreshExpiresAt: minutesAhead(60 * 24),
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    users: [{ id: 1, isActive: true, blocked: false }],
+    apiTokens: [{ id: 7, kind: 'admin', name: 'Picked', adminUserOwner: { id: 1 }, accessKey: 'key-7', expiresAt: minutesAgo(1) }],
+  });
+  const service = oauthService({ strapi: world.strapi });
+  assert.deepEqual(await service.resolveAccessToken('at-current'), { valid: false, reason: 'grant_revoked' });
+  assert.equal(world.grants.length, 0);
+});
+
+test('cleanup also drops grants past maxSessionTtl', async () => {
+  const world = inMemoryStrapi({
+    config: { maxSessionTtl: 90 * 24 * 60 * 60 },
+    grants: [
+      {
+        id: 1,
+        clientId: client.clientId,
+        adminUserId: 1,
+        adminTokenId: 7,
+        ownsAdminToken: false,
+        accessTokenHash: hashToken('at-old'),
+        refreshTokenHash: hashToken('rt-old'),
+        scope: null,
+        expiresAt: minutesAhead(60),
+        refreshExpiresAt: minutesAhead(60 * 24 * 30),
+        createdAt: minutesAgo(91 * 24 * 60),
+      },
+      {
+        id: 2,
+        clientId: client.clientId,
+        adminUserId: 1,
+        adminTokenId: 7,
+        ownsAdminToken: false,
+        accessTokenHash: hashToken('at-fresh'),
+        refreshTokenHash: hashToken('rt-fresh'),
+        scope: null,
+        expiresAt: minutesAhead(60),
+        refreshExpiresAt: minutesAhead(60 * 24 * 30),
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    users: [{ id: 1, isActive: true, blocked: false }],
+    apiTokens: [{ id: 7, kind: 'admin', name: 'Picked', adminUserOwner: { id: 1 }, accessKey: 'key-7', expiresAt: null }],
+  });
+  const service = oauthService({ strapi: world.strapi });
+  const result = await service.cleanupExpired();
+  assert.equal(result.grants, 1);
+  assert.equal(world.grants.length, 1);
+  assert.equal(world.grants[0].id, 2);
 });
 
 const invalidGrant = (error: unknown) => error instanceof OAuthError && error.error === 'invalid_grant';

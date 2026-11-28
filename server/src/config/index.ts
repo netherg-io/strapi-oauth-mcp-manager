@@ -67,6 +67,9 @@ export default {
         throw new Error(`[strapi-oauth-mcp-manager] config.${key} must be a non-negative number`);
       }
     }
+    if (config.maxSessionTtl !== undefined && (!Number.isFinite(config.maxSessionTtl) || (config.maxSessionTtl as number) <= 0)) {
+      throw new Error('[strapi-oauth-mcp-manager] config.maxSessionTtl must be a positive number of seconds');
+    }
     if (
       config.maxDynamicClients !== undefined &&
       (!Number.isInteger(config.maxDynamicClients) || (config.maxDynamicClients as number) < 0)
