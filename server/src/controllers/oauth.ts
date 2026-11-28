@@ -19,49 +19,66 @@ import { GRANT_TYPE_TOKEN_EXCHANGE, assertGrantTypeAllowed } from '../utils/end-
 const AUTH_METHODS: TokenEndpointAuthMethod[] = ['client_secret_basic', 'client_secret_post', 'none'];
 const GRANT_TYPES = ['authorization_code', 'refresh_token', GRANT_TYPE_TOKEN_EXCHANGE];
 
-// Simple in-memory brute-force guard for the login form: 5 failures per IP+email per 15 minutes.
-// The map is bounded so a flood of distinct emails can't grow memory without limit.
+// Separate brute-force guards for the login form: 5 failures per IP and per email
+// per 15 minutes. Locked entries are never evicted early: when a tracker is full of
+// active entries, new keys are rejected outright (fail closed) instead of pushing
+// someone else's lock out.
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 5;
 const LOGIN_MAX_TRACKED = 10_000;
-const loginFailures = new Map<string, { count: number; resetAt: number }>();
 
-const pruneLoginFailures = () => {
-  const now = Date.now();
-  for (const [key, entry] of loginFailures) {
-    if (entry.resetAt < now) {
-      loginFailures.delete(key);
-    }
-  }
-  // Still full of active entries: evict the oldest (Maps iterate in insertion order).
-  while (loginFailures.size >= LOGIN_MAX_TRACKED) {
-    const oldest = loginFailures.keys().next().value;
-    if (oldest === undefined) break;
-    loginFailures.delete(oldest);
-  }
+interface LoginTracker {
+  isLocked: (key: string) => boolean;
+  /** Records a failure. Returns 'full' when the key can't be tracked: the caller must fail closed. */
+  record: (key: string) => 'ok' | 'full';
+  reset: (key: string) => void;
+}
+
+export const createLoginTracker = (
+  windowMs = LOGIN_WINDOW_MS,
+  maxFailures = LOGIN_MAX_FAILURES,
+  maxTracked = LOGIN_MAX_TRACKED
+): LoginTracker => {
+  const failures = new Map<string, { count: number; resetAt: number }>();
+  return {
+    isLocked: (key) => {
+      const entry = failures.get(key);
+      if (!entry || entry.resetAt < Date.now()) {
+        failures.delete(key);
+        return false;
+      }
+      return entry.count >= maxFailures;
+    },
+    record: (key) => {
+      const now = Date.now();
+      const entry = failures.get(key);
+      if (!entry || entry.resetAt < now) {
+        failures.delete(key);
+        if (failures.size >= maxTracked) {
+          // Only expired entries may go: locked ones stay until their window passes.
+          for (const [other, otherEntry] of failures) {
+            if (otherEntry.resetAt < now) {
+              failures.delete(other);
+            }
+          }
+          if (failures.size >= maxTracked) {
+            return 'full';
+          }
+        }
+        failures.set(key, { count: 1, resetAt: now + windowMs });
+        return 'ok';
+      }
+      entry.count += 1;
+      return 'ok';
+    },
+    reset: (key) => {
+      failures.delete(key);
+    },
+  };
 };
 
-const isLoginLocked = (key: string) => {
-  const entry = loginFailures.get(key);
-  if (!entry || entry.resetAt < Date.now()) {
-    loginFailures.delete(key);
-    return false;
-  }
-  return entry.count >= LOGIN_MAX_FAILURES;
-};
-
-const recordLoginFailure = (key: string) => {
-  const entry = loginFailures.get(key);
-  if (!entry || entry.resetAt < Date.now()) {
-    loginFailures.delete(key);
-    if (loginFailures.size >= LOGIN_MAX_TRACKED) {
-      pruneLoginFailures();
-    }
-    loginFailures.set(key, { count: 1, resetAt: Date.now() + LOGIN_WINDOW_MS });
-  } else {
-    entry.count += 1;
-  }
-};
+const ipLoginTracker = createLoginTracker();
+const emailLoginTracker = createLoginTracker();
 
 const str = (value: unknown) => (typeof value === 'string' ? value : undefined);
 
@@ -272,6 +289,19 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
      * 2. `choose`: verify the signed consent ticket and the chosen access, then redirect back with a code.
      */
     async authorizeSubmit(ctx: any) {
+      // No legitimate browser flow posts here cross-site; reject forged posts before touching the session.
+      const requestOrigin = str(ctx.request.headers?.origin);
+      const fetchSite = str(ctx.request.headers?.['sec-fetch-site']);
+      const sameOrigin = (() => {
+        try {
+          return !requestOrigin || new URL(requestOrigin).origin === new URL(getBaseUrl(ctx, strapi)).origin;
+        } catch {
+          return false;
+        }
+      })();
+      if (fetchSite === 'cross-site' || !sameOrigin) {
+        return sendHtml(ctx, 403, renderErrorPage('Cross-site requests are not allowed.'));
+      }
       const body = ctx.request.body ?? {};
       const request = await validateAuthorizationRequest(ctx, body);
       if (!request) {
@@ -399,20 +429,30 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
       // Step 1: sign in.
       const email = str(body.email)?.trim().toLowerCase() ?? '';
       const password = str(body.password) ?? '';
-      const lockKey = `${ctx.request.ip}|${email}`;
+      const ip = (ctx.request.ip as string) ?? '';
       const rerender = (status: number, error: string) =>
         sendHtml(ctx, status, renderAuthorizePage({ ...pageProps, email, error }), csp);
 
-      if (isLoginLocked(lockKey)) {
+      if (ipLoginTracker.isLocked(ip) || (email !== '' && emailLoginTracker.isLocked(email))) {
         return rerender(429, 'Too many failed attempts. Wait 15 minutes and try again.');
       }
 
       const [, user, info] = await (strapi.service('admin::auth') as any).checkCredentials({ email, password });
       if (!user) {
-        recordLoginFailure(lockKey);
-        return rerender(401, info?.message === 'User not active' ? 'This admin account is not active.' : 'Invalid email or password.');
+        const saturated =
+          ipLoginTracker.record(ip) === 'full' || (email !== '' && emailLoginTracker.record(email) === 'full');
+        if (saturated) {
+          return rerender(429, 'Too many failed attempts. Wait 15 minutes and try again.');
+        }
+        return rerender(
+          401,
+          info?.message === 'User not active' ? 'This admin account is not active.' : 'Invalid email or password.'
+        );
       }
-      loginFailures.delete(lockKey);
+      ipLoginTracker.reset(ip);
+      if (email !== '') {
+        emailLoginTracker.reset(email);
+      }
 
       const mappingError = mappedTokenError(user);
       if (mappingError) {
