@@ -70,23 +70,26 @@ const bootstrap = async ({ strapi }: { strapi: Core.Strapi }) => {
 
   // End a user's sessions the moment they become inactive or blocked (or are deleted):
   // the resolve path revokes lazily, which a deactivate-then-reactivate with no
-  // request in between would survive.
+  // request in between would survive. Record a revokedBefore watermark synchronously
+  // first so a failed delete still kills existing grants on next use.
+  const revokeUser = async (userId: number) => {
+    await service.markUserRevoked(userId);
+    await service.revokeUserGrants(userId).catch((error) =>
+      strapi.log.error(`[${PLUGIN_ID}] Could not end sessions for user ${userId}: ${error.message}`)
+    );
+  };
   strapi.db.lifecycles.subscribe({
     models: ['admin::user'],
     async afterUpdate(event: any) {
       const user = event.result;
       if (user?.id && (user.isActive !== true || user.blocked === true)) {
-        await service.revokeUserGrants(user.id).catch((error) =>
-          strapi.log.error(`[${PLUGIN_ID}] Could not end sessions for user ${user.id}: ${error.message}`)
-        );
+        await revokeUser(user.id);
       }
     },
     async afterDelete(event: any) {
       const id = event.result?.id;
       if (id) {
-        await service.revokeUserGrants(id).catch((error) =>
-          strapi.log.error(`[${PLUGIN_ID}] Could not end sessions for user ${id}: ${error.message}`)
-        );
+        await revokeUser(id);
       }
     },
   } as any);

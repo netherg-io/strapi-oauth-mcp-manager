@@ -240,3 +240,123 @@ test('blocking a user revokes grants through the lifecycle hook', async () => {
   await userHook.afterUpdate({ result: { id: 1, isActive: true, blocked: false } });
   assert.equal(world.grants.length, 1);
 });
+
+test('validator rejects maxSessionTtl above 90 days when allowUserPermissions is enabled', () => {
+  const ninetyDays = 90 * 24 * 60 * 60;
+  assert.throws(
+    () => pluginConfig.validator({ allowUserPermissions: true, maxSessionTtl: ninetyDays + 1 } as any),
+    /maxSessionTtl.*90/i
+  );
+  assert.doesNotThrow(() => pluginConfig.validator({ allowUserPermissions: true, maxSessionTtl: ninetyDays } as any));
+  assert.doesNotThrow(() => pluginConfig.validator({ allowUserPermissions: false, maxSessionTtl: ninetyDays + 1 } as any));
+});
+
+test('failed lifecycle revoke followed by reactivation still refuses old access and refresh tokens', async () => {
+  const oldCreatedAt = new Date(Date.now() - 60_000).toISOString();
+  const makeWorld = () =>
+    inMemoryStrapi({
+      grants: [
+        {
+          id: 1,
+          clientId: client.clientId,
+          adminUserId: 1,
+          adminTokenId: 7,
+          ownsAdminToken: false,
+          accessTokenHash: hashToken('at-before-fail'),
+          refreshTokenHash: hashToken('rt-before-fail'),
+          scope: null,
+          resource: null,
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          refreshExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          createdAt: oldCreatedAt,
+        },
+        {
+          id: 2,
+          clientId: client.clientId,
+          adminUserId: 1,
+          adminTokenId: 7,
+          ownsAdminToken: false,
+          accessTokenHash: hashToken('at-before-fail-2'),
+          refreshTokenHash: hashToken('rt-before-fail-2'),
+          scope: null,
+          resource: null,
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          refreshExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          createdAt: oldCreatedAt,
+        },
+      ],
+      users: [{ id: 1, email: 'owner@example.com', isActive: true, blocked: false }],
+      apiTokens: [{ id: 7, kind: 'admin', name: 'Picked', adminUserOwner: { id: 1 }, accessKey: 'key-7', expiresAt: null }],
+    });
+
+  const world = makeWorld();
+  const storeData = new Map<string, unknown>();
+  world.strapi.store = () => ({
+    get: async ({ key }: { key: string }) => storeData.get(key),
+    set: async ({ key, value }: { key: string; value: unknown }) => {
+      storeData.set(key, value);
+    },
+    delete: async ({ key }: { key: string }) => {
+      storeData.delete(key);
+    },
+  });
+
+  const subscriptions: any[] = [];
+  const service = oauthService({ strapi: world.strapi });
+  const failingService = {
+    ...service,
+    revokeUserGrants: async () => {
+      throw new Error('transient db error');
+    },
+  };
+  const strapi = {
+    ai: { mcp: { isEnabled: () => true } },
+    config: { get: (key: string) => (key === 'plugin::strapi-oauth-mcp-manager' ? { ...pluginConfig.default, cleanupIntervalMs: 0 } : 'k') },
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+    server: { use() {}, routes() {} },
+    plugin: () => ({ controller: () => ({}), service: () => failingService }),
+    db: { lifecycles: { subscribe: (sub: any) => subscriptions.push(sub) }, query: (world.strapi as any).db.query },
+    store: world.strapi.store,
+  } as any;
+
+  await bootstrap({ strapi });
+  const userHook = subscriptions.find((sub) => (sub.models ?? []).includes('admin::user'));
+  assert.ok(userHook);
+
+  // Deactivate: revokeUserGrants throws, so both grants remain in DB.
+  world.users[0].isActive = false;
+  await userHook.afterUpdate({ result: { id: 1, isActive: false, blocked: false } });
+  assert.equal(world.grants.length, 2);
+
+  // Reactivate: user is active again, and a fresh service instance simulates a restart.
+  world.users[0].isActive = true;
+  await userHook.afterUpdate({ result: { id: 1, isActive: true, blocked: false } });
+  const freshService = oauthService({ strapi: world.strapi });
+
+  // Old access token must be refused and its grant deleted.
+  const resolved = await freshService.resolveAccessToken('at-before-fail');
+  assert.equal(resolved.valid, false);
+  assert.equal(world.grants.some((g) => g.id === 1), false);
+
+  // Old refresh token must be refused and its grant deleted.
+  await assert.rejects(() => freshService.refreshGrant(client, 'rt-before-fail-2'), /revoked/i);
+  assert.equal(world.grants.some((g) => g.id === 2), false);
+
+  // A new grant created after reactivation still works.
+  world.grants.push({
+    id: 3,
+    clientId: client.clientId,
+    adminUserId: 1,
+    adminTokenId: 7,
+    ownsAdminToken: false,
+    accessTokenHash: hashToken('at-after-reactivate'),
+    refreshTokenHash: hashToken('rt-after-reactivate'),
+    scope: null,
+    resource: null,
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    refreshExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    createdAt: new Date(Date.now() + 1_000).toISOString(),
+  });
+  const after = await freshService.resolveAccessToken('at-after-reactivate');
+  assert.equal(after.valid, true);
+});
