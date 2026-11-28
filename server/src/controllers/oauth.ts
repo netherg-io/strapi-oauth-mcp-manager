@@ -10,7 +10,7 @@ import type { Core } from '@strapi/strapi';
 import { PLUGIN_ID } from '../pluginId';
 import type { PluginConfig } from '../config';
 import { OAuthError, type OAuthClient, type OAuthService, type TokenEndpointAuthMethod } from '../services/oauth';
-import { signConsentTicket, verifyConsentTicket } from '../utils/crypto';
+import { signConsentTicket, verifyConsentTicket, consumeConsentTicket } from '../utils/crypto';
 import { getBaseUrl, getEndpoints, isAllowedRegisteredRedirectUri, matchRedirectUri } from '../utils/url';
 import { renderAuthorizePage, renderChooseAccessPage, renderErrorPage } from '../views/authorize-page';
 import { getLineProvider } from '../identity';
@@ -325,7 +325,14 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
       }
 
       // The ticket is bound to this exact authorization request.
-      const binding = [client.clientId, redirectUri, request.codeChallenge ?? '', state ?? ''].join('|');
+      const binding = `consent-ticket:v1:${JSON.stringify([
+        client.clientId,
+        redirectUri,
+        request.codeChallenge ?? '',
+        state ?? '',
+        str(body.scope) ?? '',
+        str(body.resource) ?? '',
+      ])}`;
       const secret = (strapi.config.get('admin.auth.secret') ?? strapi.config.get('admin.secrets.encryptionKey')) as string;
       if (!secret) {
         return sendHtml(ctx, 500, renderErrorPage('Strapi is missing admin.auth.secret.'));
@@ -411,6 +418,11 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
         }
 
         try {
+          // Spend the ticket as the code is minted: a second submit with the same
+          // ticket, even in parallel, gets "sign in again" instead of another code.
+          if (!consumeConsentTicket(body.ticket)) {
+            return sendHtml(ctx, 401, renderAuthorizePage({ ...pageProps, error: 'Your sign-in expired. Sign in again.' }), csp);
+          }
           const code = await service().createAuthorizationCode({
             client,
             adminUserId: user.id,
@@ -457,6 +469,10 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
       ipLoginTracker.reset(ip);
       if (email !== '') {
         emailLoginTracker.reset(email);
+      }
+      if (user.isActive !== true || user.blocked === true) {
+        strapi.log.warn(`[${PLUGIN_ID}] Refused sign-in for inactive or blocked admin ${email}`);
+        return rerender(403, 'This admin account is not active.');
       }
 
       const mappingError = mappedTokenError(user);
