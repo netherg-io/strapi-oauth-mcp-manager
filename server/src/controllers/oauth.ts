@@ -341,6 +341,11 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
       const requestOrigin = str(ctx.request.headers?.origin);
       const fetchSite = str(ctx.request.headers?.['sec-fetch-site']);
       const sameOrigin = (() => {
+        // Referrer-Policy: no-referrer makes browsers send `Origin: null` on same-origin form posts;
+        // accept it only when fetch metadata confirms same-origin.
+        if (requestOrigin === 'null') {
+          return fetchSite === 'same-origin';
+        }
         try {
           return !requestOrigin || new URL(requestOrigin).origin === new URL(getBaseUrl(ctx, strapi)).origin;
         } catch {

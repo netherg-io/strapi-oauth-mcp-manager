@@ -92,6 +92,17 @@ test('same-origin fetch metadata still reaches validation', async () => {
   assert.match(String(ctx.body), /Unknown or inactive client/);
 });
 
+test('Origin: null from a no-referrer page is accepted only with same-origin fetch metadata', async () => {
+  // Browsers send `Origin: null` on same-origin form posts when the page has Referrer-Policy: no-referrer.
+  const ok = await postAuthorize({ 'sec-fetch-site': 'same-origin', origin: 'null' });
+  assert.equal(ok.status, 400);
+  assert.match(String(ok.body), /Unknown or inactive client/);
+  for (const headers of [{ origin: 'null' }, { 'sec-fetch-site': 'cross-site', origin: 'null' }]) {
+    const ctx = await postAuthorize(headers);
+    assert.equal(ctx.status, 403, JSON.stringify(headers));
+  }
+});
+
 test('same-origin POSTs still reach validation', async () => {
   const ctx = await postAuthorize({ origin: 'http://localhost:1337' });
   assert.equal(ctx.status, 400);
