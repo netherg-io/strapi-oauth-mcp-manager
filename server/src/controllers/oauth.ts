@@ -205,12 +205,16 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
       return fail('unsupported_response_type', 'Only response_type=code is supported');
     }
     const codeChallenge = str(input.code_challenge);
-    const method = str(input.code_challenge_method) ?? (codeChallenge ? 'S256' : undefined);
-    if (codeChallenge && method !== 'S256') {
+    const method = str(input.code_challenge_method) ?? 'S256';
+    if (!codeChallenge) {
+      return fail('invalid_request', 'code_challenge is required');
+    }
+    if (method !== 'S256') {
       return fail('invalid_request', 'Only the S256 code_challenge_method is supported');
     }
-    if (!codeChallenge && client.tokenEndpointAuthMethod === 'none') {
-      return fail('invalid_request', 'code_challenge is required for public clients');
+    const resource = str(input.resource);
+    if (resource !== undefined && resource !== getEndpoints(ctx, strapi).resource) {
+      return fail('invalid_target', 'resource must be this Strapi MCP server');
     }
 
     return { client, redirectUri, state, codeChallenge, codeChallengeMethod: method };
@@ -220,7 +224,8 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
     clientName: client.name,
     redirectUri: input.redirect_uri,
     registrationType: client.registrationType,
-    resource: str(input.resource) ?? getEndpoints(ctx, strapi).resource,
+    // Never echo the request's resource: the page always names this server.
+    resource: getEndpoints(ctx, strapi).resource,
     params: {
       response_type: 'code',
       client_id: str(input.client_id),
@@ -475,6 +480,12 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
           throw new OAuthError('unsupported_grant_type', `grant_type must be one of ${GRANT_TYPES.join(', ')}`);
         }
         assertGrantTypeAllowed(client.endUserProvider, grantType);
+
+        // This server is the only resource it issues tokens for.
+        const requestResource = str(body.resource);
+        if (requestResource !== undefined && requestResource !== getEndpoints(ctx, strapi).resource) {
+          throw new OAuthError('invalid_target', 'resource must be this Strapi MCP server');
+        }
 
         if (grantType === 'authorization_code') {
           ctx.body = await service().exchangeAuthorizationCode(client, {
