@@ -37,7 +37,13 @@ const tokenRes = await exchangeCode({ code: flow.code, redirect_uri: REDIRECT, c
 check('code exchange returns tokens', tokenRes.status === 200 && tokenRes.body.access_token?.startsWith('mcp_at_'));
 const tokens = tokenRes.body;
 
-check('minted session reaches /mcp', (await mcp(tokens.access_token, 'tools/list')).status === 200);
+const listRes = await mcp(tokens.access_token, 'tools/list');
+const tools = (listRes.rpc?.result?.tools ?? []).map((t) => t.name).filter((n) => n !== 'log');
+check(
+  'minted session reaches /mcp and lists content-manager tools',
+  listRes.status === 200 && tools.includes('list_article') && tools.includes('update_article'),
+  tools.join(', ')
+);
 const refreshed = await refresh({ refresh_token: tokens.refresh_token, client_id: reg.client_id });
 check('minted session refreshes', refreshed.status === 200 && !!refreshed.body.access_token);
 const current = refreshed.body;

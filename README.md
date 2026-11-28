@@ -393,19 +393,20 @@ npm test        # unit tests for PKCE, consent tickets, redirect URI rules and c
 npm run build   # Strapi loads the plugin from dist/, so rebuild after each change
 ```
 
-End-to-end tests run against a development Strapi app that has the MCP server enabled, this plugin installed, an admin user, and an `Article` collection type with `title` and `body` fields:
+End-to-end tests run against a development Strapi app that has the MCP server enabled, this plugin installed, an admin user, a `public/uploads` directory (`mkdir -p public/uploads`; Strapi 5.57 fails to boot if it is missing), and an `Article` collection type with `title` and `body` fields:
 
 ```bash
-BASE=http://localhost:1337 ADMIN_EMAIL=you@example.com ADMIN_PASSWORD=... npm run test:e2e
+BASE=http://localhost:1337 ADMIN_EMAIL=you@example.com ADMIN_PASSWORD=... ALLOW_USER_PERMISSIONS=true npm run test:e2e
 ```
 
 The suites use the test app's Article type with the fields in `FIELDS` (default `title,body`); set `FIELDS=title,description`, for example, if your Article type has different fields. `SUBJECT` (default `api::article.article`) sets the content type those permissions are for.
 
-The LINE suite (`test/e2e/line-exchange.mjs`) starts a mock LINE verify server on port 4545, so keep that port free. It creates its own LINE client, so no other LINE client may be active in the test app. The test app needs customer sign-in pointed at the mock. Have its `config/plugins.ts` read two variables:
+The minted-session suite (`test/e2e/allow-user-permissions.mjs`) needs `allowUserPermissions: true`, and the LINE suite (`test/e2e/line-exchange.mjs`) starts a mock LINE verify server on port 4545, so keep that port free. It creates its own LINE client, so no other LINE client may be active in the test app. Have the test app's `config/plugins.ts` read those variables:
 
 ```ts
 'strapi-oauth-mcp-manager': {
   config: {
+    allowUserPermissions: env.bool('ALLOW_USER_PERMISSIONS', false),
     identityProviders: env('LINE_LOGIN_CHANNEL_ID')
       ? { line: { channelId: env('LINE_LOGIN_CHANNEL_ID'), verifyUrl: env('LINE_VERIFY_URL') } }
       : {},
@@ -416,7 +417,7 @@ The LINE suite (`test/e2e/line-exchange.mjs`) starts a mock LINE verify server o
 and start the app with them set:
 
 ```bash
-LINE_LOGIN_CHANNEL_ID=1234567890 LINE_VERIFY_URL=http://localhost:4545/verify npm run develop
+ALLOW_USER_PERMISSIONS=true LINE_LOGIN_CHANNEL_ID=1234567890 LINE_VERIFY_URL=http://localhost:4545/verify npm run develop
 ```
 
 The tests sign in many times, so turn off the admin login rate limit in that app (`rateLimit: { enabled: false }` in `config/admin.ts`). They also create users, tokens and sessions and change the Editor and Author roles temporarily, so don't point them at production.

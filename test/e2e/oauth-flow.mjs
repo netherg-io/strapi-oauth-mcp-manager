@@ -50,11 +50,15 @@ check('wrong password is rejected', flow.response.status === 401);
 
 flow = await authorize({ authParams, access: `token:${readOnly.id}`, decision: 'deny' });
 check('choose step lists the user\'s admin tokens', flow.tokenIds.includes(readOnly.id));
-check('"All of my permissions" is hidden by default', !flow.offersUser);
+if (process.env.ALLOW_USER_PERMISSIONS !== 'true') {
+  check('"All of my permissions" is hidden by default', !flow.offersUser);
+}
 check('deny redirects with access_denied', flow.response.status === 302 && flow.location.includes('error=access_denied'));
 
-flow = await authorize({ authParams, access: 'user' });
-check('"All of my permissions" is refused by default', flow.response.status === 400 && !flow.code);
+if (process.env.ALLOW_USER_PERMISSIONS !== 'true') {
+  flow = await authorize({ authParams, access: 'user' });
+  check('"All of my permissions" is refused by default', flow.response.status === 400 && !flow.code);
+}
 
 flow = await authorize({ authParams, access: 'token:999999' });
 check('a token the user does not own is refused', flow.response.status === 400 && !flow.code);
