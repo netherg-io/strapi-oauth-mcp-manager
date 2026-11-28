@@ -405,8 +405,11 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
         return null;
       };
 
+      // With allowUserPermissions, unmapped clients get the user's role permissions only: no token picker.
+      const userPermissionsOnly = !mappedToken && config().allowUserPermissions;
+
       const showChooseAccess = async (user: { id: number; email: string }, ticket: string, status = 200, error?: string) => {
-        const ownTokens = await service().listSelectableTokens(user.id);
+        const ownTokens = userPermissionsOnly ? [] : await service().listSelectableTokens(user.id);
         const tokens = mappedToken ? ownTokens.filter((t) => t.id === mappedToken.id) : ownTokens;
         sendHtml(
           ctx,
@@ -422,7 +425,7 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
             ticket,
             tokens,
             fixedToken: Boolean(mappedToken) && tokens.length === 1,
-            allowUserPermissions: !mappedToken && config().allowUserPermissions,
+            allowUserPermissions: userPermissionsOnly,
             tokensSettingsUrl: `${getBaseUrl(ctx, strapi)}/admin/settings/admin-tokens`,
           }),
           csp
@@ -456,6 +459,8 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
           if (!config().allowUserPermissions) {
             return showChooseAccess(user, body.ticket, 400, 'Choose one of your admin tokens.');
           }
+        } else if (userPermissionsOnly) {
+          return showChooseAccess(user, body.ticket, 400, `${client.name} can only use your role's permissions.`);
         } else {
           const tokenId = Number(access.replace(/^token:/, ''));
           const selectable = await service().listSelectableTokens(user.id);
