@@ -56,10 +56,16 @@ export default {
     maxDynamicClients: 500,
   } satisfies PluginConfig,
   validator(config: Partial<PluginConfig>) {
-    for (const key of ['accessTokenTtl', 'refreshTokenTtl', 'authorizationCodeTtl', 'refreshTokenReuseWindow', 'cleanupIntervalMs', 'maxDynamicClients'] as const) {
-      if (config[key] !== undefined && (typeof config[key] !== 'number' || config[key] < 0)) {
+    for (const key of ['accessTokenTtl', 'refreshTokenTtl', 'authorizationCodeTtl', 'refreshTokenReuseWindow', 'cleanupIntervalMs'] as const) {
+      if (config[key] !== undefined && (!Number.isFinite(config[key]) || (config[key] as number) < 0)) {
         throw new Error(`[strapi-oauth-mcp-manager] config.${key} must be a non-negative number`);
       }
+    }
+    if (
+      config.maxDynamicClients !== undefined &&
+      (!Number.isInteger(config.maxDynamicClients) || (config.maxDynamicClients as number) < 0)
+    ) {
+      throw new Error('[strapi-oauth-mcp-manager] config.maxDynamicClients must be a non-negative integer');
     }
     if (
       config.endUserAccessTokenTtl !== undefined &&

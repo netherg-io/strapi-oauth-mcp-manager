@@ -63,6 +63,42 @@ const recordLoginFailure = (key: string) => {
   }
 };
 
+// Dynamic registration is anonymous, so bound it per IP: 20/hour/IP. The map is bounded;
+// when full of active entries, new IPs are refused outright (fail closed) rather than evicting others.
+const REGISTER_WINDOW_MS = 60 * 60 * 1000;
+const REGISTER_MAX_PER_IP = 20;
+const REGISTER_MAX_TRACKED = 10_000;
+const registerHits = new Map<string, { count: number; resetAt: number }>();
+
+const isRegisterLimited = (ip: string) => {
+  const now = Date.now();
+  const entry = registerHits.get(ip);
+  if (!entry || entry.resetAt < now) {
+    registerHits.delete(ip);
+    // Prune expired to make room; if still full, fail closed.
+    for (const [other, otherEntry] of registerHits) {
+      if (otherEntry.resetAt < now) {
+        registerHits.delete(other);
+      }
+    }
+    return registerHits.size >= REGISTER_MAX_TRACKED;
+  }
+  return entry.count > REGISTER_MAX_PER_IP;
+};
+
+const recordRegisterHit = (ip: string) => {
+  const now = Date.now();
+  const entry = registerHits.get(ip);
+  if (!entry || entry.resetAt < now) {
+    registerHits.delete(ip);
+    if (registerHits.size < REGISTER_MAX_TRACKED) {
+      registerHits.set(ip, { count: 1, resetAt: now + REGISTER_WINDOW_MS });
+    }
+  } else {
+    entry.count += 1;
+  }
+};
+
 const str = (value: unknown) => (typeof value === 'string' ? value : undefined);
 
 /** How long an app should wait before retrying a temporarily_unavailable answer, in seconds. */
@@ -462,6 +498,11 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
       try {
         if (!config().dynamicClientRegistration) {
           throw new OAuthError('access_denied', 'Dynamic client registration is disabled', 403);
+        }
+        const ip = (ctx.request.ip as string) ?? '';
+        recordRegisterHit(ip);
+        if (isRegisterLimited(ip)) {
+          throw new OAuthError('invalid_client_metadata', 'Too many registrations. Try again later.', 429);
         }
         const body = ctx.request.body ?? {};
         const redirectUris = body.redirect_uris;
