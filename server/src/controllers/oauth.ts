@@ -255,8 +255,8 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
     if (method !== 'S256') {
       return fail('invalid_request', 'Only the S256 code_challenge_method is supported');
     }
-    const resource = str(input.resource);
-    if (resource !== undefined && resource !== getEndpoints(ctx, strapi).resource) {
+    const rawResource = (input as Record<string, unknown>).resource;
+    if (rawResource !== undefined && rawResource !== null && str(rawResource) !== getEndpoints(ctx, strapi).resource) {
       return fail('invalid_target', 'resource must be this Strapi MCP server');
     }
 
@@ -542,8 +542,8 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
         assertGrantTypeAllowed(client.endUserProvider, grantType);
 
         // This server is the only resource it issues tokens for.
-        const requestResource = str(body.resource);
-        if (requestResource !== undefined && requestResource !== getEndpoints(ctx, strapi).resource) {
+        const rawRequestResource = (body as Record<string, unknown>).resource;
+        if (rawRequestResource !== undefined && rawRequestResource !== null && str(rawRequestResource) !== getEndpoints(ctx, strapi).resource) {
           throw new OAuthError('invalid_target', 'resource must be this Strapi MCP server');
         }
 
