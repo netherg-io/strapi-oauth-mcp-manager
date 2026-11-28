@@ -86,6 +86,40 @@ const MAX_ROTATED_HASHES = 2500;
 const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
   const config = (): PluginConfig => strapi.config.get(`plugin::${PLUGIN_ID}`) as PluginConfig;
   const adminTokens = () => strapi.service('admin::api-token-admin') as any;
+  const revokedBeforeMemory = new Map<number, number>();
+  const revokedBeforeKey = (adminUserId: number) => `user-revoked-before:${adminUserId}`;
+  const pluginStore = () => (strapi as any).store?.({ type: 'plugin', name: PLUGIN_ID });
+
+  const getUserRevokedBefore = async (adminUserId: number): Promise<number> => {
+    const mem = revokedBeforeMemory.get(adminUserId) ?? 0;
+    const store = pluginStore();
+    if (!store) {
+      return mem;
+    }
+    try {
+      const stored = await store.get({ key: revokedBeforeKey(adminUserId) });
+      const persisted = typeof stored === 'number' && Number.isFinite(stored) ? stored : 0;
+      const best = Math.max(mem, persisted);
+      if (best > mem) {
+        revokedBeforeMemory.set(adminUserId, best);
+      }
+      return best;
+    } catch (error) {
+      strapi.log.error(`[${PLUGIN_ID}] Could not read revocation timestamp for user ${adminUserId}: ${(error as Error).message}`);
+      return mem;
+    }
+  };
+
+  const isRevokedForUser = async (grant: any): Promise<boolean> => {
+    const revokedBefore = await getUserRevokedBefore(grant.adminUserId);
+    if (!revokedBefore) {
+      return false;
+    }
+    if (!grant.createdAt) {
+      return true;
+    }
+    return new Date(grant.createdAt).getTime() <= revokedBefore;
+  };
 
   const normalizeClient = (row: any): OAuthClient => ({
     ...row,
@@ -468,6 +502,10 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
         await this.revokeGrant(grant.id);
         throw new OAuthError('invalid_grant', 'The session has expired');
       }
+      if (await isRevokedForUser(grant)) {
+        await this.revokeGrant(grant.id);
+        throw new OAuthError('invalid_grant', 'This authorization was revoked');
+      }
       const adminToken = await adminTokens().getById(grant.adminTokenId, { includeDecryptedKey: true });
       if (!adminToken || !(await isActiveUser(grant.adminUserId))) {
         await this.revokeGrant(grant.id);
@@ -637,7 +675,7 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
       if (isExpired(grant.expiresAt)) {
         return { valid: false, reason: 'token_expired' };
       }
-      if (isSessionExpired(grant)) {
+      if (isSessionExpired(grant) || (await isRevokedForUser(grant))) {
         await this.revokeGrant(grant.id);
         return { valid: false, reason: 'grant_revoked' };
       }
@@ -782,6 +820,19 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
         strapi.log.info(`[${PLUGIN_ID}] Ended ${count} MCP session(s) because admin token ${adminTokenId} was deleted`);
       }
       return count;
+    },
+
+    /** Record a fail-safe watermark synchronously before deleting grants for a deactivated/deleted user. */
+    markUserRevoked(adminUserId: number): Promise<void> {
+      const timestamp = Math.max(Date.now(), revokedBeforeMemory.get(adminUserId) ?? 0);
+      revokedBeforeMemory.set(adminUserId, timestamp);
+      const store = pluginStore();
+      if (!store) {
+        return Promise.resolve();
+      }
+      return store.set({ key: revokedBeforeKey(adminUserId), value: timestamp }).catch((error: Error) => {
+        strapi.log.error(`[${PLUGIN_ID}] Could not persist revocation timestamp for user ${adminUserId}: ${error.message}`);
+      });
     },
 
     /** Revoke every session a user approved. Returns how many were revoked. */

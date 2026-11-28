@@ -81,14 +81,18 @@ export default {
     ) {
       throw new Error('[strapi-oauth-mcp-manager] config.maxDynamicClients must be a non-negative integer');
     }
-    if (config.maxSessionTtl !== undefined && (!Number.isFinite(config.maxSessionTtl) || (config.maxSessionTtl as number) <= 0)) {
-      throw new Error('[strapi-oauth-mcp-manager] config.maxSessionTtl must be a positive number of seconds');
-    }
     if (
       config.endUserAccessTokenTtl !== undefined &&
       (!Number.isInteger(config.endUserAccessTokenTtl) || config.endUserAccessTokenTtl <= 0)
     ) {
       throw new Error('[strapi-oauth-mcp-manager] config.endUserAccessTokenTtl must be a positive whole number of seconds');
+    }
+    const maxSessionTtl = (config as Partial<PluginConfig & { maxSessionTtl?: number }>).maxSessionTtl;
+    const MAX_MINTED_SESSION_TTL = 90 * 24 * 60 * 60;
+    if (config.allowUserPermissions === true && typeof maxSessionTtl === 'number' && maxSessionTtl > MAX_MINTED_SESSION_TTL) {
+      throw new Error(
+        `[strapi-oauth-mcp-manager] config.maxSessionTtl cannot exceed 90 days (${MAX_MINTED_SESSION_TTL}s) when allowUserPermissions is true (Strapi admin tokens only support up to 90 days)`
+      );
     }
     const providers = config.identityProviders as unknown;
     if (providers !== undefined) {
