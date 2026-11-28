@@ -56,7 +56,12 @@ export default {
     maxSessionTtl: 90 * 24 * 60 * 60,
   } satisfies PluginConfig,
   validator(config: Partial<PluginConfig>) {
-    for (const key of ['accessTokenTtl', 'refreshTokenTtl', 'authorizationCodeTtl', 'refreshTokenReuseWindow', 'cleanupIntervalMs'] as const) {
+    for (const key of ['accessTokenTtl', 'refreshTokenTtl', 'authorizationCodeTtl'] as const) {
+      if (config[key] !== undefined && (!Number.isFinite(config[key]) || (config[key] as number) <= 0)) {
+        throw new Error(`[strapi-oauth-mcp-manager] config.${key} must be a positive number of seconds`);
+      }
+    }
+    for (const key of ['refreshTokenReuseWindow', 'cleanupIntervalMs'] as const) {
       if (config[key] !== undefined && (!Number.isFinite(config[key]) || (config[key] as number) < 0)) {
         throw new Error(`[strapi-oauth-mcp-manager] config.${key} must be a non-negative number`);
       }

@@ -227,4 +227,15 @@ test('cleanup also drops grants past maxSessionTtl', async () => {
   assert.equal(world.grants[0].id, 2);
 });
 
+test('code, access-token and refresh-token TTLs must be strictly positive', () => {
+  for (const key of ['authorizationCodeTtl', 'accessTokenTtl', 'refreshTokenTtl'] as const) {
+    assert.throws(() => pluginConfig.validator({ [key]: 0 }), new RegExp(key));
+    assert.throws(() => pluginConfig.validator({ [key]: -1 }), new RegExp(key));
+    assert.throws(() => pluginConfig.validator({ [key]: NaN }), new RegExp(key));
+    assert.throws(() => pluginConfig.validator({ [key]: Number.POSITIVE_INFINITY }), new RegExp(key));
+    assert.doesNotThrow(() => pluginConfig.validator({ [key]: 1 }));
+  }
+  assert.doesNotThrow(() => pluginConfig.validator({ refreshTokenReuseWindow: 0, cleanupIntervalMs: 0 }));
+});
+
 const invalidGrant = (error: unknown) => error instanceof OAuthError && error.error === 'invalid_grant';
