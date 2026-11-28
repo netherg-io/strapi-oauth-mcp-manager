@@ -56,13 +56,13 @@ const bootstrap = async ({ strapi }: { strapi: Core.Strapi }) => {
   const service: OAuthService = strapi.plugin(PLUGIN_ID).service('oauth');
 
   // Client secrets used to be stored in plaintext: hash any that still are.
-  // Already-hashed values (a SHA-256 hex digest) are left alone.
+  // Already-hashed values (a SHA-256 hex digest) are left alone, as are empty ones.
   try {
     const clientUid = `plugin::${PLUGIN_ID}.mcp-oauth-client`;
     const clients = await strapi.db.query(clientUid).findMany({ select: ['id', 'clientSecret'] });
     let migrated = 0;
     for (const client of clients) {
-      if (typeof client.clientSecret === 'string' && !/^[0-9a-f]{64}$/.test(client.clientSecret)) {
+      if (typeof client.clientSecret === 'string' && client.clientSecret !== '' && !/^[0-9a-f]{64}$/.test(client.clientSecret)) {
         await strapi.db.query(clientUid).update({ where: { id: client.id }, data: { clientSecret: hashToken(client.clientSecret) } });
         migrated += 1;
       }

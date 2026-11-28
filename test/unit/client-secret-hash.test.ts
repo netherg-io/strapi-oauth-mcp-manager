@@ -40,6 +40,7 @@ test('bootstrap hashes plaintext secrets in place and leaves hashes alone', asyn
       { id: 1, name: 'Plain', clientId: 'plain', clientSecret: 'mcp_secret_plaintext', redirectUris: [], tokenEndpointAuthMethod: 'client_secret_post', registrationType: 'dynamic', active: true },
       { id: 2, name: 'Hashed', clientId: 'hashed', clientSecret: hashed, redirectUris: [], tokenEndpointAuthMethod: 'client_secret_post', registrationType: 'dynamic', active: true },
       { id: 3, name: 'Public', clientId: 'public', clientSecret: null, redirectUris: [], tokenEndpointAuthMethod: 'none', registrationType: 'dynamic', active: true },
+      { id: 4, name: 'Empty', clientId: 'empty', clientSecret: '', redirectUris: [], tokenEndpointAuthMethod: 'none', registrationType: 'dynamic', active: true },
     ],
   });
   const infos: string[] = [];
@@ -62,5 +63,6 @@ test('bootstrap hashes plaintext secrets in place and leaves hashes alone', asyn
   assert.equal(world.clients[0].clientSecret, hashToken('mcp_secret_plaintext'));
   assert.equal(world.clients[1].clientSecret, hashed);
   assert.equal(world.clients[2].clientSecret, null);
+  assert.equal(world.clients[3].clientSecret, '');
   assert.ok(infos.some((message) => message.includes('Hashed 1 plaintext client secret')));
 });
