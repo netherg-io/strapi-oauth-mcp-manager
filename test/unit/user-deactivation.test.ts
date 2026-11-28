@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import bootstrap from '../../server/src/bootstrap';
 import pluginConfig from '../../server/src/config';
 import oauthService from '../../server/src/services/oauth';
 import { hashToken } from '../../server/src/utils/crypto';
@@ -97,4 +98,146 @@ test('minted admin tokens expire with the grant', async () => {
     { code: 'code-value', redirectUri: 'https://app.example.com/cb', codeVerifier }
   );
   assert.equal(createdWith.lifespan, pluginConfig.default.refreshTokenTtl * 1000);
+});
+
+test('minted tokens use the smallest Strapi lifespan covering the grant', async () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const mintWith = async (configOverride: Record<string, unknown>) => {
+    const world = inMemoryStrapi({
+      config: { allowUserPermissions: true, ...configOverride },
+      codes: [
+        {
+          id: 1,
+          codeHash: hashToken('code-value'),
+          clientId: client.clientId,
+          adminUserId: 1,
+          adminTokenId: null,
+          redirectUri: 'https://app.example.com/cb',
+          codeChallenge: null,
+          codeChallengeMethod: null,
+          scope: null,
+          resource: null,
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        },
+      ],
+      users: [{ id: 1, email: 'owner@example.com', isActive: true, blocked: false }],
+    });
+    let createdWith: any;
+    const strapi = {
+      ...world.strapi,
+      config: {
+        get: (key: string) => {
+          if (key === 'admin.secrets.encryptionKey') return 'encryption-key';
+          return (world.strapi as any).config.get(key);
+        },
+      },
+      service: (name: string) => {
+        if (name === 'admin::permission') {
+          return { actionProvider: { keys: () => [] }, findUserPermissions: async () => [] };
+        }
+        if (name === 'admin::api-token-admin') {
+          return { ...world.strapi.service(name), create: async (input: any) => ((createdWith = input), { id: 99, accessKey: 'minted-key' }) };
+        }
+        return (world.strapi as any).service(name);
+      },
+    } as any;
+    await oauthService({ strapi }).exchangeAuthorizationCode(client, { code: 'code-value', redirectUri: 'https://app.example.com/cb' });
+    return createdWith.lifespan;
+  };
+
+  // 1 hour grant: 1h is not an accepted lifespan, so the 7-day preset covers it.
+  assert.equal(await mintWith({ refreshTokenTtl: 3600 }), 7 * DAY_MS);
+  // 30-day grant hits the 30-day preset exactly.
+  assert.equal(await mintWith({ refreshTokenTtl: 30 * 24 * 60 * 60 }), 30 * DAY_MS);
+  // Anything past 90 days caps at the 90-day preset; the exact cap is enforced on refresh/resolve.
+  assert.equal(await mintWith({ refreshTokenTtl: 120 * 24 * 60 * 60 }), 90 * DAY_MS);
+});
+
+test('deactivate-then-reactivate with no request in between still kills sessions', async () => {
+  const world = inMemoryStrapi({
+    grants: [
+      {
+        id: 1,
+        clientId: client.clientId,
+        adminUserId: 1,
+        adminTokenId: 7,
+        ownsAdminToken: true,
+        accessTokenHash: hashToken('at-now'),
+        refreshTokenHash: null,
+        scope: null,
+        resource: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        refreshExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    users: [{ id: 1, email: 'owner@example.com', isActive: true, blocked: false }],
+    apiTokens: [{ id: 7, kind: 'admin', name: 'MCP OAuth · Client · owner@example.com · abcd', adminUserOwner: { id: 1 }, accessKey: 'key-7', expiresAt: null }],
+  });
+  const service = oauthService({ strapi: world.strapi });
+
+  // No resolveAccessToken call here: the lifecycle hook must revoke eagerly.
+  await service.revokeUserGrants(1);
+  assert.equal(world.grants.length, 0);
+  // Reactivation cannot bring the grant back.
+  world.users[0].blocked = false;
+  assert.deepEqual(await service.resolveAccessToken('at-now'), { valid: false, reason: 'unknown_token' });
+});
+
+test('blocking a user revokes grants through the lifecycle hook', async () => {
+  const world = inMemoryStrapi({
+    grants: [
+      {
+        id: 1,
+        clientId: client.clientId,
+        adminUserId: 1,
+        adminTokenId: 7,
+        ownsAdminToken: false,
+        accessTokenHash: hashToken('at-now'),
+        refreshTokenHash: null,
+        scope: null,
+        resource: null,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        refreshExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    users: [{ id: 1, email: 'owner@example.com', isActive: true, blocked: false }],
+    apiTokens: [{ id: 7, kind: 'admin', name: 'Picked', adminUserOwner: { id: 1 }, accessKey: 'key-7', expiresAt: null }],
+  });
+  const subscriptions: any[] = [];
+  const service = oauthService({ strapi: world.strapi });
+  const strapi = {
+    ai: { mcp: { isEnabled: () => true } },
+    config: { get: (key: string) => (key === 'plugin::strapi-oauth-mcp-manager' ? { ...pluginConfig.default, cleanupIntervalMs: 0 } : 'k') },
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+    server: { use() {}, routes() {} },
+    plugin: () => ({ controller: () => ({}), service: () => service }),
+    db: { lifecycles: { subscribe: (sub: any) => subscriptions.push(sub) }, query: (world.strapi as any).db.query },
+  } as any;
+  await bootstrap({ strapi });
+  const userHook = subscriptions.find((sub) => (sub.models ?? []).includes('admin::user'));
+  assert.ok(userHook, 'bootstrap subscribes to admin::user');
+  // Block: grants die with no resolve call. Unblock: nothing comes back.
+  await userHook.afterUpdate({ result: { id: 1, isActive: true, blocked: true } });
+  assert.equal(world.grants.length, 0);
+  await userHook.afterUpdate({ result: { id: 1, isActive: true, blocked: false } });
+  assert.equal(world.grants.length, 0);
+  // Active updates do not revoke.
+  world.grants.push({
+    id: 2,
+    clientId: client.clientId,
+    adminUserId: 1,
+    adminTokenId: 7,
+    ownsAdminToken: false,
+    accessTokenHash: hashToken('at-other'),
+    refreshTokenHash: null,
+    scope: null,
+    resource: null,
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    refreshExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    createdAt: new Date().toISOString(),
+  });
+  await userHook.afterUpdate({ result: { id: 1, isActive: true, blocked: false } });
+  assert.equal(world.grants.length, 1);
 });
