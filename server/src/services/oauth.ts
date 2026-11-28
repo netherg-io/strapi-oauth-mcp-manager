@@ -330,12 +330,9 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
       if (codeRow.redirectUri !== params.redirectUri) {
         throw new OAuthError('invalid_grant', 'redirect_uri does not match the authorization request');
       }
-      if (codeRow.codeChallenge) {
-        if (!params.codeVerifier || !verifyPkce(params.codeVerifier, codeRow.codeChallenge)) {
-          throw new OAuthError('invalid_grant', 'PKCE verification failed');
-        }
-      } else if (client.tokenEndpointAuthMethod === 'none') {
-        throw new OAuthError('invalid_grant', 'Public clients must use PKCE');
+      // Codes are only issued for PKCE requests now; older ones without a challenge are spent.
+      if (!codeRow.codeChallenge || !params.codeVerifier || !verifyPkce(params.codeVerifier, codeRow.codeChallenge)) {
+        throw new OAuthError('invalid_grant', 'PKCE verification failed');
       }
 
       if (!(await isActiveUser(codeRow.adminUserId))) {
