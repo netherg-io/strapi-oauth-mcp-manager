@@ -15,6 +15,31 @@ test('consent tickets are single-use', () => {
   assert.equal(consumeConsentTicket(ticket), false);
 });
 
+test('a spent ticket no longer verifies, even for refresh', () => {
+  const binding = bindingFor();
+  const ticket = signConsentTicket('secret', 7, binding);
+  assert.equal(verifyConsentTicket('secret', ticket, binding), 7);
+  assert.equal(consumeConsentTicket(ticket), true);
+  // Spent: verify fails so `decision=refresh` cannot leak the token list.
+  assert.equal(verifyConsentTicket('secret', ticket, binding), null);
+});
+
+test('refresh with a spent ticket is refused without leaking tokens', async () => {
+  const binding = bindingFor();
+  const ticket = signConsentTicket('test-secret', 1, binding);
+  const base = strapiFor({ user: { id: 1, email: 'owner@example.com', isActive: true, blocked: false }, tokens: [{ id: 7 }] });
+  const service = base.plugin().service();
+  service.createAuthorizationCode = async () => 'code-xyz';
+  const strapi = { ...base, plugin: () => ({ service: () => service }) };
+  const approve = postCtx({ ...oauthParams, step: 'choose', decision: 'approve', ticket, access: 'token:7' });
+  await oauthController({ strapi }).authorizeSubmit(approve);
+  assert.equal(approve.status, 302);
+  const refresh = postCtx({ ...oauthParams, step: 'choose', decision: 'refresh', ticket });
+  await oauthController({ strapi }).authorizeSubmit(refresh);
+  assert.equal(refresh.status, 401);
+  assert.match(String(refresh.body), /expired/);
+});
+
 test('two sign-ins for the same request get independent tickets', () => {
   const binding = bindingFor();
   const first = signConsentTicket('secret', 7, binding);
@@ -141,4 +166,73 @@ test('two approves with one ticket mint a single code', async () => {
   await oauthController({ strapi }).authorizeSubmit(second);
   assert.equal(second.status, 401);
   assert.equal(created.length, 1);
+});
+
+test('a blocked sign-in does not clear the IP lockout', async () => {
+  const ip = '10.202.0.77';
+  const attackerEmail = 'attacker-h6@example.com';
+  const blockedEmail = 'blocked-h6@example.com';
+  let checks = 0;
+  const blockedUser = { id: 9, email: blockedEmail, isActive: true, blocked: true };
+  const strapi = {
+    config: {
+      get: (key: string) => {
+        if (key === 'plugin::strapi-oauth-mcp-manager') return { ...pluginConfig.default };
+        if (key === 'admin.auth.secret') return 'test-secret';
+        return undefined;
+      },
+    },
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+    service: (name: string) =>
+      name === 'admin::auth'
+        ? {
+            checkCredentials: async ({ email }: any) => {
+              checks++;
+              if (email === blockedEmail) return [null, blockedUser, {}];
+              return [null, null, {}];
+            },
+          }
+        : undefined,
+    plugin: () => ({
+      service: () => ({
+        findClient: async () => ({ ...clientRow }),
+        getMappedToken: async () => null,
+        listSelectableTokens: async () => [],
+      }),
+    }),
+    db: { query: () => ({ findOne: async () => blockedUser }) },
+  } as any;
+  const signin = (email: string, password: string) => {
+    const ctx: any = {
+      request: {
+        body: { ...oauthParams, step: 'signin', email, password, decision: 'continue' },
+        headers: {},
+        ip,
+        origin: 'http://localhost:1337',
+      },
+      status: 0,
+      body: undefined as any,
+      type: '',
+      set() {},
+      redirect() {},
+    };
+    return oauthController({ strapi }).authorizeSubmit(ctx).then(() => ctx);
+  };
+  // Three failures build a partial IP lockout.
+  for (let index = 0; index < 3; index++) {
+    const ctx: any = await signin(attackerEmail, 'wrong');
+    assert.equal(ctx.status, 401);
+  }
+  // A blocked admin signs in correctly from the same IP: refused, and the IP count survives.
+  const blockedCtx: any = await signin(blockedEmail, 'correct');
+  assert.equal(blockedCtx.status, 403);
+  // Two more attacker failures reach five total: the next attempt is locked without a credential check.
+  for (let index = 0; index < 2; index++) {
+    const ctx: any = await signin(attackerEmail, 'wrong');
+    assert.equal(ctx.status, 401);
+  }
+  const before = checks;
+  const locked: any = await signin(attackerEmail, 'wrong');
+  assert.equal(locked.status, 429);
+  assert.equal(checks, before);
 });
