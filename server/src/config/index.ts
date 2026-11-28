@@ -40,6 +40,11 @@ export interface PluginConfig {
    * rejected until old ones are used or cleaned up.
    */
   maxDynamicClients: number;
+  /**
+   * Absolute lifetime of a grant, in seconds: refresh stops working this long after
+   * the grant was created, no matter how recently it was used.
+   */
+  maxSessionTtl: number;
 }
 
 export default {
@@ -54,9 +59,10 @@ export default {
     identityProviders: {},
     endUserAccessTokenTtl: 60 * 60,
     maxDynamicClients: 500,
+    maxSessionTtl: 90 * 24 * 60 * 60,
   } satisfies PluginConfig,
   validator(config: Partial<PluginConfig>) {
-    for (const key of ['accessTokenTtl', 'refreshTokenTtl', 'authorizationCodeTtl', 'refreshTokenReuseWindow', 'cleanupIntervalMs', 'maxDynamicClients'] as const) {
+    for (const key of ['accessTokenTtl', 'refreshTokenTtl', 'authorizationCodeTtl', 'refreshTokenReuseWindow', 'cleanupIntervalMs', 'maxDynamicClients', 'maxSessionTtl'] as const) {
       if (config[key] !== undefined && (typeof config[key] !== 'number' || config[key] < 0)) {
         throw new Error(`[strapi-oauth-mcp-manager] config.${key} must be a non-negative number`);
       }
