@@ -151,6 +151,15 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
     return Boolean(user && user.isActive === true && user.blocked !== true);
   };
 
+  /** Absolute session cap: a grant dies maxSessionTtl after it was created, however fresh its tokens are. */
+  const isSessionExpired = (grant: any) => {
+    if (!grant.createdAt) {
+      return false;
+    }
+    const maxSessionTtl = config().maxSessionTtl ?? 90 * 24 * 60 * 60;
+    return Date.now() - new Date(grant.createdAt).getTime() > maxSessionTtl * 1000;
+  };
+
   const ownerIdOf = (token: any) => {
     const owner = token?.adminUserOwner;
     return owner === null || owner === undefined ? null : Number(typeof owner === 'object' ? owner.id : owner);
@@ -399,17 +408,38 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
         await this.revokeGrant(grant.id);
         throw new OAuthError('invalid_grant', 'Refresh token expired');
       }
-      if (!(await adminTokens().getById(grant.adminTokenId)) || !(await isActiveUser(grant.adminUserId))) {
+      if (isSessionExpired(grant)) {
+        await this.revokeGrant(grant.id);
+        throw new OAuthError('invalid_grant', 'The session has expired');
+      }
+      const adminToken = await adminTokens().getById(grant.adminTokenId, { includeDecryptedKey: true });
+      if (!adminToken || !(await isActiveUser(grant.adminUserId))) {
         await this.revokeGrant(grant.id);
         throw new OAuthError('invalid_grant', 'This authorization was revoked');
+      }
+      // The backing token may have been regenerated or given an expiry since the grant was issued.
+      if (!adminToken.accessKey || (grant.adminKeyHash && !safeEqual(hashToken(adminToken.accessKey), grant.adminKeyHash))) {
+        await this.revokeGrant(grant.id);
+        throw new OAuthError('invalid_grant', 'This authorization was revoked');
+      }
+      if (adminToken.expiresAt && new Date(adminToken.expiresAt).getTime() <= Date.now()) {
+        await this.revokeGrant(grant.id);
+        throw new OAuthError('invalid_grant', 'The admin token behind this session has expired');
       }
 
       // Rotate atomically: only one request can swap out a given refresh token. A concurrent
       // request with the same token matches no row and gets invalid_grant.
       const tokens = issueTokens();
+      const rotatedAt = new Date().toISOString();
+      const rotated = [...(grant.rotatedRefreshTokenHashes ?? []), { hash: presentedHash, at: rotatedAt }].slice(-10);
       const { count } = await strapi.db.query(UID.grant).updateMany({
         where: { id: grant.id, refreshTokenHash: presentedHash },
-        data: { ...tokens.row, previousRefreshTokenHash: presentedHash, rotatedAt: new Date().toISOString() },
+        data: {
+          ...tokens.row,
+          previousRefreshTokenHash: presentedHash,
+          rotatedAt,
+          rotatedRefreshTokenHashes: rotated,
+        },
       });
       if (count !== 1) {
         throw new OAuthError('invalid_grant', 'Invalid refresh token');
@@ -499,20 +529,36 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
     /**
      * A refresh token that was already rotated is being used again. Shortly after rotation this
      * is usually a client retrying in parallel, so only reject it. Later it suggests the token
-     * leaked, so revoke the whole session.
+     * leaked, so revoke the whole session. Every rotation is remembered on the grant; only the
+     * most recent one is indexed, older ones are scanned on this already-exceptional path.
      */
     async handleRefreshTokenReuse(client: OAuthClient, presentedHash: string) {
-      const grant = await strapi.db.query(UID.grant).findOne({
+      const recent = await strapi.db.query(UID.grant).findOne({
         where: { previousRefreshTokenHash: presentedHash, clientId: client.clientId },
         select: ['id', 'rotatedAt'],
       });
-      if (!grant) {
+      if (recent) {
+        const rotatedAt = recent.rotatedAt ? new Date(recent.rotatedAt).getTime() : 0;
+        if (Date.now() - rotatedAt > config().refreshTokenReuseWindow * 1000) {
+          strapi.log.warn(`[${PLUGIN_ID}] Rotated refresh token reused for client "${client.name}"; revoking the session`);
+          await this.revokeGrant(recent.id);
+        }
         return;
       }
-      const rotatedAt = grant.rotatedAt ? new Date(grant.rotatedAt).getTime() : 0;
-      if (Date.now() - rotatedAt > config().refreshTokenReuseWindow * 1000) {
-        strapi.log.warn(`[${PLUGIN_ID}] Rotated refresh token reused for client "${client.name}"; revoking the session`);
-        await this.revokeGrant(grant.id);
+      const grants = await strapi.db.query(UID.grant).findMany({
+        where: { clientId: client.clientId },
+        select: ['id', 'rotatedRefreshTokenHashes'],
+      });
+      for (const grant of grants) {
+        const entry = (grant.rotatedRefreshTokenHashes ?? []).find((item: any) => item?.hash === presentedHash);
+        if (entry) {
+          const at = entry.at ? new Date(entry.at).getTime() : 0;
+          if (Date.now() - at > config().refreshTokenReuseWindow * 1000) {
+            strapi.log.warn(`[${PLUGIN_ID}] Rotated refresh token reused for client "${client.name}"; revoking the session`);
+            await this.revokeGrant(grant.id);
+          }
+          return;
+        }
       }
     },
 
@@ -527,6 +573,10 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
       }
       if (isExpired(grant.expiresAt)) {
         return { valid: false, reason: 'token_expired' };
+      }
+      if (isSessionExpired(grant)) {
+        await this.revokeGrant(grant.id);
+        return { valid: false, reason: 'grant_revoked' };
       }
 
       const adminToken = await adminTokens().getById(grant.adminTokenId, { includeDecryptedKey: true });

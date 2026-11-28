@@ -35,6 +35,11 @@ export interface PluginConfig {
   identityProviders: IdentityProvidersConfig;
   /** Lifetime of a customer session from token exchange, in seconds. There is no refresh token. */
   endUserAccessTokenTtl: number;
+  /**
+   * Absolute lifetime of a grant, in seconds: refresh stops working this long after
+   * the grant was created, no matter how recently it was used.
+   */
+  maxSessionTtl: number;
 }
 
 export default {
@@ -48,9 +53,10 @@ export default {
     allowUserPermissions: false,
     identityProviders: {},
     endUserAccessTokenTtl: 60 * 60,
+    maxSessionTtl: 90 * 24 * 60 * 60,
   } satisfies PluginConfig,
   validator(config: Partial<PluginConfig>) {
-    for (const key of ['accessTokenTtl', 'refreshTokenTtl', 'authorizationCodeTtl', 'refreshTokenReuseWindow', 'cleanupIntervalMs'] as const) {
+    for (const key of ['accessTokenTtl', 'refreshTokenTtl', 'authorizationCodeTtl', 'refreshTokenReuseWindow', 'cleanupIntervalMs', 'maxSessionTtl'] as const) {
       if (config[key] !== undefined && (typeof config[key] !== 'number' || config[key] < 0)) {
         throw new Error(`[strapi-oauth-mcp-manager] config.${key} must be a non-negative number`);
       }
