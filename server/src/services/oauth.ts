@@ -259,6 +259,28 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
       redirectUris: string[];
       tokenEndpointAuthMethod: TokenEndpointAuthMethod;
     }) {
+      const existing = await strapi.db.query(UID.client).count({ where: { registrationType: 'dynamic' } });
+      if (existing >= (config().maxDynamicClients ?? 500)) {
+        // Full: evict the oldest dynamic client that holds no grants, so legitimate onboarding
+        // is not blocked for 24h by a flood. If every client holds a grant, refuse instead.
+        const oldest = await strapi.db.query(UID.client).findMany({
+          where: { registrationType: 'dynamic' },
+          orderBy: { createdAt: 'asc' },
+          select: ['id', 'clientId'],
+        });
+        let evicted = false;
+        for (const candidate of oldest as any[]) {
+          const grantCount = await strapi.db.query(UID.grant).count({ where: { clientId: candidate.clientId } });
+          if (grantCount === 0) {
+            await strapi.db.query(UID.client).delete({ where: { id: candidate.id } });
+            evicted = true;
+            break;
+          }
+        }
+        if (!evicted) {
+          throw new OAuthError('invalid_client_metadata', 'Too many registered clients. Try again later.', 429);
+        }
+      }
       const clientId = generateToken(TOKEN_PREFIX.clientId, 16);
       const clientSecret =
         input.tokenEndpointAuthMethod === 'none' ? null : generateToken(TOKEN_PREFIX.clientSecret);
@@ -841,20 +863,15 @@ const oauthService = ({ strapi }: { strapi: Core.Strapi }) => {
       }
 
       // Self-registered clients pile up (many MCP clients register on every new connection).
-      // Drop ones that have held no grant for a full refresh-token lifetime.
-      const staleBefore = new Date(Date.now() - config().refreshTokenTtl * 1000).toISOString();
-      const staleClients = await strapi.db.query(UID.client).findMany({
-        where: { registrationType: 'dynamic', createdAt: { $lt: staleBefore } },
-        select: ['id', 'clientId'],
-      });
-      let clients = 0;
-      for (const client of staleClients) {
-        const grantCount = await strapi.db.query(UID.grant).count({ where: { clientId: client.clientId } });
-        if (grantCount === 0) {
-          await strapi.db.query(UID.client).delete({ where: { id: client.id } });
-          clients += 1;
-        }
+      // Drop ones that were never authorized within a day: a single delete for all of them.
+      const staleBefore = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const granted = await strapi.db.query(UID.grant).findMany({ select: ['clientId'] });
+      const grantedIds = [...new Set(granted.map((grant: any) => grant.clientId))];
+      const staleWhere: Record<string, unknown> = { registrationType: 'dynamic', createdAt: { $lt: staleBefore } };
+      if (grantedIds.length > 0) {
+        staleWhere.clientId = { $notIn: grantedIds };
       }
+      const { count: clients } = await strapi.db.query(UID.client).deleteMany({ where: staleWhere });
 
       return { codes, grants: expiredGrants.length, clients };
     },
