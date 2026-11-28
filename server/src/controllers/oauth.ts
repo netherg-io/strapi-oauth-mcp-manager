@@ -496,15 +496,16 @@ const oauthController = ({ strapi }: { strapi: Core.Strapi }) => {
       if (ipLoginTracker.isLocked(ip) || (email !== '' && emailLoginTracker.isLocked(email))) {
         return rerender(429, 'Too many failed attempts. Wait 15 minutes and try again.');
       }
+      // Reserve the attempt synchronously before the async check so parallel submits
+      // cannot slip past the limit. Evaluate both trackers unconditionally.
+      const ipFull = ipLoginTracker.record(ip) === 'full';
+      const emailFull = email !== '' && emailLoginTracker.record(email) === 'full';
+      if (ipFull || emailFull) {
+        return rerender(429, 'Too many failed attempts. Wait 15 minutes and try again.');
+      }
 
       const [, user, info] = await (strapi.service('admin::auth') as any).checkCredentials({ email, password });
       if (!user) {
-        // Evaluate both trackers: an IP result must not skip the email check.
-        const ipFull = ipLoginTracker.record(ip) === 'full';
-        const emailFull = email !== '' && emailLoginTracker.record(email) === 'full';
-        if (ipFull || emailFull) {
-          return rerender(429, 'Too many failed attempts. Wait 15 minutes and try again.');
-        }
         return rerender(401, info?.message === 'User not active' ? 'This admin account is not active.' : 'Invalid email or password.');
       }
       if (user.isActive !== true || user.blocked === true) {
