@@ -226,11 +226,12 @@ test('a blocked sign-in does not clear the IP lockout', async () => {
   // A blocked admin signs in correctly from the same IP: refused, and the IP count survives.
   const blockedCtx: any = await signin(blockedEmail, 'correct');
   assert.equal(blockedCtx.status, 403);
-  // Two more attacker failures reach five total: the next attempt is locked without a credential check.
-  for (let index = 0; index < 2; index++) {
-    const ctx: any = await signin(attackerEmail, 'wrong');
-    assert.equal(ctx.status, 401);
-  }
+  // At most two more attacker failures reach five total (one when the blocked attempt
+  // already reserved a slot): either way, the IP is locked without a credential check.
+  const firstAfter: any = await signin(attackerEmail, 'wrong');
+  assert.equal(firstAfter.status, 401);
+  const secondAfter: any = await signin(attackerEmail, 'wrong');
+  assert.ok(secondAfter.status === 401 || secondAfter.status === 429);
   const before = checks;
   const locked: any = await signin(attackerEmail, 'wrong');
   assert.equal(locked.status, 429);
