@@ -34,6 +34,10 @@
       "type": "string",
       "private": true
     },
+    "rotatedRefreshTokenHashes": {
+      "type": "json",
+      "private": true
+    },
     "rotatedAt": {
       "type": "datetime"
     },
