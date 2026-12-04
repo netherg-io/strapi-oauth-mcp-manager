@@ -32,20 +32,72 @@ export const verifyPkce = (codeVerifier: string, codeChallenge: string) => {
 /**
  * A short-lived, signed proof that a user signed in on the consent page, bound to one
  * authorization request. Lets the token picker step skip re-entering the password
- * without server-side session state.
+ * without server-side session state. Tickets are single-use: used signatures are
+ * remembered until they expire, so a captured ticket cannot approve twice.
  */
 export const signConsentTicket = (secret: string, userId: number, binding: string, ttlSeconds = 600) => {
   const expiresAt = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const payload = `${userId}.${expiresAt}`;
+  // A random nonce per ticket: two sign-ins in the same second for the same request
+  // must not produce the same ticket, or the second would look like a replay.
+  const nonce = randomBytes(16).toString('base64url');
+  const payload = `${userId}.${expiresAt}-${nonce}`;
   const signature = createHmac('sha256', secret).update(`${payload}.${binding}`).digest('base64url');
   return `${payload}.${signature}`;
 };
 
+const usedConsentTickets = new Map<string, number>();
+const MAX_USED_CONSENT_TICKETS = 10_000;
+
+const pruneUsedConsentTickets = (now: number) => {
+  for (const [used, usedExpiresAt] of usedConsentTickets) {
+    if (usedExpiresAt < now) {
+      usedConsentTickets.delete(used);
+    }
+  }
+};
+
 export const verifyConsentTicket = (secret: string, ticket: string, binding: string): number | null => {
-  const [userId, expiresAt, signature] = ticket.split('.');
-  if (!userId || !expiresAt || !signature || Number(expiresAt) < Date.now() / 1000) {
+  const parts = ticket.split('.');
+  if (parts.length !== 3) {
     return null;
   }
-  const expected = createHmac('sha256', secret).update(`${userId}.${expiresAt}.${binding}`).digest('base64url');
-  return safeEqual(signature, expected) ? Number(userId) : null;
+  const [userId, expiresAtAndNonce, signature] = parts;
+  const expiresAt = /^\d+-([A-Za-z0-9_-]{22})$/.test(expiresAtAndNonce ?? '') ? expiresAtAndNonce.split('-', 1)[0] : '';
+  if (!/^\d+$/.test(userId) || !expiresAt || !signature || Number(expiresAt) < Date.now() / 1000) {
+    return null;
+  }
+  const expected = createHmac('sha256', secret).update(`${userId}.${expiresAtAndNonce}.${binding}`).digest('base64url');
+  if (!safeEqual(signature, expected)) {
+    return null;
+  }
+  // A spent ticket must not verify, even for `decision=refresh`: otherwise a captured
+  // ticket still leaks the admin email and token list after the code was minted.
+  pruneUsedConsentTickets(Date.now() / 1000);
+  if (usedConsentTickets.has(signature)) {
+    return null;
+  }
+  return Number(userId);
+};
+
+/**
+ * Spend a verified ticket: at most one authorization code per ticket. The used
+ * signatures are remembered (in memory, until they expire) so a captured ticket
+ * cannot approve twice, even with two parallel requests.
+ */
+export const consumeConsentTicket = (ticket: string): boolean => {
+  const parts = ticket.split('.');
+  if (parts.length !== 3 || !parts[2]) {
+    return false;
+  }
+  const match = /^(\d+)-[A-Za-z0-9_-]{22}$/.exec(parts[1] ?? '');
+  const now = Date.now() / 1000;
+  if (!match || Number(match[1]) < now) {
+    return false;
+  }
+  pruneUsedConsentTickets(now);
+  if (usedConsentTickets.has(parts[2]) || usedConsentTickets.size >= MAX_USED_CONSENT_TICKETS) {
+    return false;
+  }
+  usedConsentTickets.set(parts[2], Number(match[1]));
+  return true;
 };
